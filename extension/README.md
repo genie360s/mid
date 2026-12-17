@@ -6,14 +6,17 @@ A Manifest V3 extension for Chrome, Edge, Chromium and Brave.
   toolbar icon and listed in its popup, each with a Download button.
 - **On-page button.** Hover a video or audio player and press **Download with mid**.
 - **Right-click → Download with mid** on any link, image, video or audio.
-- **Optional interception** hands every browser download to mid.
+- **Smart downloads** (switch in the popup, on by default) moves downloads worth it to mid:
+  2 MB or more, archives, installers, disk images, video, audio. **Move to mid** in the popup
+  does it by hand for a download the browser is already running. "Move every download" is in
+  the options.
 
 | File | Role |
 |---|---|
 | `background.js` | service worker: detection (`classify`, per-tab lists), context menu, interception, the bridge to mid |
 | `content.js` | the on-page button (closed shadow root; only real user clicks count) |
 | `popup.html/js` | the toolbar popup |
-| `options.html/js` | the interception toggle |
+| `options.html/js` | the Smart downloads and "move every download" switches |
 
 ## How a download reaches mid
 
@@ -55,8 +58,11 @@ may not read those folders, and a host launched from one hangs behind a permissi
 - mid fetches with its own connection, so a download that needs the page's login cookies will
   not work through mid yet.
 - Only `http`, `https` and `ftp` addresses are offered to mid.
-- With interception on, the browser's own download is cancelled **only after** mid accepted
-  it. If mid is not running, the browser just carries on.
+- A download moves **only after** mid has verified it can fetch the same file (it probes the
+  address itself: an error, a login page, or a different size means "no") and has accepted
+  it. Otherwise — mid not running, not installed, or a file behind your login — the browser
+  just carries on. A small file the browser finished in the meantime is removed, so there is
+  never a second copy.
 
 ## Tests
 

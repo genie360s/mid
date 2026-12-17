@@ -56,7 +56,9 @@ One engine, four front ends. Everything that downloads goes through `mid-core`.
   bidi controls.
 - scanners: user-configured command, Microsoft Defender, ClamAV (`clamdscan`, then `clamscan`
   for risky files), Gatekeeper `spctl` for `.dmg`/`.pkg`. A detection ⇒ `Malicious`.
-- "not sure" rule: risky type (by extension or content) that no scanner cleared ⇒ `Suspicious`.
+- "not sure" rule: a risky type (by extension or content) that nothing vouches for ⇒
+  `Suspicious`. A scanner's all-clear vouches for it; so does its source — HTTPS from a domain
+  in `Policy::trusted_hosts`.
 - `MID_OS_SCANNERS=0` skips machine scanners (tests); it can only make the verdict stricter.
 
 ## Host, daemon and app

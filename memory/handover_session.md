@@ -23,7 +23,21 @@ pages." True — the extension had no detection, only a context menu and interce
   page with a `<video>`: detected, badge "1", button shown on hover, file byte-exact.
 - NOT verified: the button's look and placement on real sites (only a test page); the popup
   was not driven through its UI, only through the same messages it sends.
-- Releases: `v0.1.0` was tagged before this report and its draft is left unpublished;
+- **Smart downloads** (user request): a switch in the popup/options, on by default. A browser
+  download moves to mid when it is ≥ 2 MB or an archive/installer/image/media type
+  (`worthMoving`), or by hand ("Move to mid"). The capture carries `verify` + `expect_size`;
+  `Host::can_fetch_like_the_browser` probes first and refuses on an error, a web page, or a
+  size mismatch, so the browser keeps downloads mid could not complete (e.g. behind a login).
+- **Quarantine false positive** (user report: an official Microsoft installer was held on a
+  Mac with no scanner). The "not sure" rule now also accepts **provenance**: HTTPS from a
+  trusted publisher domain (`Policy::trusted_hosts`, a short first-party seed list, editable
+  in Options). Deception checks and scanner detections still override it. Verified for real:
+  `mid get https://aka.ms/vs/17/release/vc_redist.x64.exe` now saves normally.
+- Test note: a fresh Edge profile on this Mac stalls ~30 s the first time it draws text in a
+  font. That looked like the on-page button freezing the page; it is not (measured with the
+  content script disabled). `e2e.mjs` gives page calls a long timeout for it.
+- NOT done: reading cookies for logged-in downloads; verifying Authenticode signatures.
+- Releases: `v0.1.0` was tagged before these reports and its draft is left unpublished;
   `v0.1.1` is the first published release.
 
 ---

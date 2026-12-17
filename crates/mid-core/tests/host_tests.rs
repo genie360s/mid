@@ -31,6 +31,8 @@ fn capture(url: String, filename: Option<&str>) -> HostMessage {
         referrer: None,
         cookies: None,
         user_agent: None,
+        verify: false,
+        expect_size: None,
     })
 }
 
@@ -247,4 +249,64 @@ async fn desktop_app_takes_over_from_a_daemon_but_not_from_another_app() {
     app.serve_ipc().unwrap();
     assert!(!take_over(data.path().into()).await);
     app.close().await;
+}
+
+/// Handing a browser download over to mid is only accepted when mid reaches the same file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_download_is_taken_over_only_if_mid_can_fetch_the_same_file() {
+    let body = make_body(50_000);
+    let served = body.clone();
+    let server = start(move |path| match path {
+        "/file.zip" => Some(route(served.clone(), "file.zip", None)),
+        // What a site answers when the request lacks the browser's login cookies.
+        "/account/export.zip" => Some(Route {
+            content_type: "text/html".into(),
+            content_disposition: None,
+            ..route(b"<html>please sign in</html>".to_vec(), "x", None)
+        }),
+        _ => None,
+    });
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, info) = open(data.path(), out.path());
+    let offer = |path: &str, expect_size: Option<u64>| {
+        HostMessage::Capture(CaptureRequest {
+            url: format!("{}{path}", server.base_url()),
+            filename: None,
+            referrer: None,
+            cookies: None,
+            user_agent: None,
+            verify: true,
+            expect_size,
+        })
+    };
+
+    // Same file, same size: accepted and downloaded.
+    assert_eq!(
+        send(&info, offer("/file.zip", Some(50_000))).await,
+        HostReply::ok("queued #1")
+    );
+    wait_for(&host, 1, DownloadStatus::Completed).await;
+
+    // Refused — and nothing is queued — when mid would get something else.
+    for (path, size, why) in [
+        ("/account/export.zip", Some(9_000_000), "web page"), // a login page
+        ("/file.zip", Some(777), "different file"),           // not the bytes the browser has
+        ("/missing.zip", None, "could not reach"),            // an error
+    ] {
+        match send(&info, offer(path, size)).await {
+            HostReply::Error { message } => {
+                assert!(
+                    message.contains(why) && message.ends_with("left to the browser"),
+                    "{message}"
+                )
+            }
+            other => panic!("{path}: expected a refusal, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        host.manager.list().len(),
+        1,
+        "refused offers leave no entry behind"
+    );
+    host.close().await;
 }

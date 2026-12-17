@@ -150,26 +150,62 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     loadTab(tabId).then(respond);
   } else if (message.type === "mid:send") {
     sendToMid({ url: message.url, referrer: message.referrer }).then(respond);
+  } else if (message.type === "mid:move") {
+    // "Move to mid" in the popup, for a download the browser is already running.
+    chrome.downloads.search({ id: message.id }).then(([item]) =>
+      item ? moveToMid(item) : { ok: false, error: "that download is gone" }).then(respond);
   } else {
     return false;
   }
   return true; // the reply is sent asynchronously
 });
 
-// Optional interception: route ordinary browser downloads to mid. The browser's own download
-// is cancelled only *after* mid has accepted it — if mid is not running, not installed, or
-// refuses the URL, the browser simply carries on and nothing is lost.
+// ---- smart downloads -------------------------------------------------------------------
+//
+// A download the browser has started can be moved to mid: automatically, when "Smart
+// downloads" is on and the file is worth it, or by hand from the popup ("Move to mid").
+// Either way mid first verifies it can fetch the very same file (see Host::capture), and the
+// browser's own download is stopped only after mid has accepted — if mid is not running, is
+// not installed, or would get a login page instead, the browser simply carries on.
+
+const SETTINGS = { smart: true, intercept: false }; // defaults; `intercept` = move everything
+const SMART_MIN_BYTES = 2 * 1024 * 1024;
+// Worth a download manager whatever the size: archives, images of disks, installers, media.
+const SMART_TYPES = /\.(zip|rar|7z|gz|tgz|bz2|xz|zst|tar|iso|img|dmg|pkg|exe|msi|msix|deb|rpm|appimage|apk|jar|mp4|m4v|mkv|webm|mov|avi|flv|mp3|m4a|flac|wav|ogg|opus)$/i;
+
+/** Should this browser download be moved to mid under the user's settings? */
+function worthMoving(item, settings) {
+  if (settings.intercept) return true;
+  if (!settings.smart) return false;
+  return item.fileSize >= SMART_MIN_BYTES || item.totalBytes >= SMART_MIN_BYTES || SMART_TYPES.test(item.filename || "");
+}
+
+/** Offer a browser download to mid; on acceptance stop and remove the browser's own copy. */
+async function moveToMid(item) {
+  const size = Math.max(item.fileSize || 0, item.totalBytes || 0);
+  const result = await sendToMid({
+    url: item.finalUrl || item.url,
+    // Only the name: a download already in progress reports its full local path.
+    filename: (item.filename || "").split(/[\\/]/).pop() || undefined,
+    referrer: item.referrer || undefined,
+    verify: true,
+    expect_size: size > 0 ? size : undefined,
+  });
+  if (result.ok) {
+    // A small file may already have finished in the browser by now: cancelling does nothing
+    // then, so its copy is removed as well (an error here just means there was no file).
+    chrome.downloads.cancel(item.id, () =>
+      chrome.downloads.removeFile(item.id, () => {
+        void chrome.runtime.lastError;
+        chrome.downloads.erase({ id: item.id });
+      }));
+  }
+  return result;
+}
+
 chrome.downloads.onDeterminingFilename.addListener((item) => {
-  chrome.storage.sync.get({ intercept: false }, async (cfg) => {
-    if (!cfg.intercept) return;
-    const result = await sendToMid({
-      url: item.finalUrl || item.url,
-      filename: item.filename,
-      referrer: item.referrer,
-    });
-    if (!result.ok) return; // leave the browser download alone
-    chrome.downloads.cancel(item.id, () => chrome.downloads.erase({ id: item.id }));
-    flash(result);
+  chrome.storage.sync.get(SETTINGS, (settings) => {
+    if (worthMoving(item, settings)) moveToMid(item).then((result) => result.ok && flash(result));
   });
   // No filename suggestion from us; returning nothing lets the browser proceed normally.
 });

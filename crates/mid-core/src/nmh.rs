@@ -30,6 +30,14 @@ pub struct CaptureRequest {
     pub cookies: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
+    /// Set when the browser already has this download and offers to hand it over: the host
+    /// first checks that it can fetch the same file (see `Host::capture`) and refuses
+    /// otherwise, so the browser keeps a download mid could not have completed.
+    #[serde(default)]
+    pub verify: bool,
+    /// The size the browser sees, for that check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_size: Option<u64>,
 }
 
 /// Messages the extension (and the CLI, over the same loopback IPC) sends to the host/app.
@@ -196,6 +204,8 @@ mod tests {
                 referrer: None,
                 cookies: None,
                 user_agent: None,
+                verify: false,
+                expect_size: None,
             })
         );
     }
@@ -243,6 +253,8 @@ mod tests {
                 referrer: None,
                 cookies: None,
                 user_agent: None,
+                verify: false,
+                expect_size: None,
             }),
         )
         .unwrap();

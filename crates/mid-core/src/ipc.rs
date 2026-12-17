@@ -268,6 +268,8 @@ mod tests {
                 referrer: None,
                 cookies: None,
                 user_agent: None,
+                verify: false,
+                expect_size: None,
             }),
         )
         .unwrap();

@@ -476,7 +476,7 @@ async fn deliver(part: &Path, dest: &Path, url: &str, policy: &safety::Policy) -
         // `Progress` if large files make that pause noticeable.
         let report = tokio::task::spawn_blocking(move || {
             safety::mark_origin(&file, &origin);
-            safety::screen(&file, &name, &policy)
+            safety::screen(&file, &name, Some(&origin), &policy)
         })
         .await
         .map_err(|e| Error::other(format!("safety screen panicked: {e}")))?;

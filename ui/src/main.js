@@ -295,6 +295,7 @@ function openOptions() {
     $("#o-retry", root).value = settings.retries;
     $("#o-dir", root).value = settings.download_dir || "";
     $("#o-screen", root).checked = settings.safety?.enabled ?? true;
+    $("#o-trusted", root).value = (settings.safety?.trusted_hosts || []).join(", ");
     $("#o-scanner", root).value = settings.safety?.scanner?.program || "";
     $("#o-scanner-args", root).value = (settings.safety?.scanner?.args || []).join(" ");
     $("[data-ok]", root).addEventListener("click", async () => {
@@ -306,6 +307,7 @@ function openOptions() {
         download_dir: $("#o-dir", root).value.trim() || null,
         client: settings.client || { user_agent: null, referrer: null, cookies: null, proxy: null, headers: [], auth: null },
         safety: {
+          trusted_hosts: $("#o-trusted", root).value.split(/[\s,]+/).filter(Boolean),
           enabled: $("#o-screen", root).checked,
           scanner: $("#o-scanner", root).value.trim()
             ? { program: $("#o-scanner", root).value.trim(), args: $("#o-scanner-args", root).value.trim().split(/\s+/).filter(Boolean) }

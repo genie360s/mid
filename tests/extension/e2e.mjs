@@ -91,7 +91,8 @@ function cdp(browser) {
       pending.set(id, { resolve, reject, method });
       toBrowser.write(JSON.stringify({ id, method, params, sessionId }) + "\0");
       // A browser that never answers must fail the test, not hang it.
-      setTimeout(() => pending.delete(id) && reject(new Error(`${method}: no answer in ${ms / 1000}s`)), ms).unref();
+      const what = params.expression ? `${method} (${params.expression.slice(0, 70)})` : method;
+      setTimeout(() => pending.delete(id) && reject(new Error(`${what}: no answer in ${ms / 1000}s`)), ms).unref();
     });
 }
 
@@ -115,7 +116,9 @@ try {
       res.end(clip.subarray(start, end + 1));
     } else if (req.url.startsWith("/watch")) {
       res.writeHead(200, { "Content-Type": "text/html" }).end(
-        `<title>mid e2e</title><video id="v" src="/media/clip.mp4" preload="auto" muted style="width:640px;height:360px"></video>`);
+        // The file is fetched, not played: detection works on response headers, and handing a
+        // browser's media decoder bytes that are not really video makes some builds hang.
+        `<title>mid e2e</title><p>A page with a player.</p><video id="v" style="width:640px;height:360px"></video>`);
     } else {
       res.writeHead(200, { "Content-Type": "text/html" }).end("<title>mid e2e</title>");
     }
@@ -188,13 +191,23 @@ try {
   // 7. A URL mid cannot fetch is refused inside the extension.
   assert.equal((await inWorker(`sendToMid({ url: "blob:${base}/1" })`)).ok, false);
 
-  // 8. Interception: a normal browser download is taken over by mid and cancelled in the browser.
+  // 7b. Smart downloads, on by default: an archive the browser starts downloading moves to
+  //     mid by itself; a small text file is not worth it and stays in the browser.
+  await send("Target.createTarget", { url: `${base}/files/pack.zip` });
+  await until("mid to take over pack.zip", () => existsSync(join(out, "pack.zip")));
+  assert.ok(readFileSync(join(out, "pack.zip")).equals(payload), "pack.zip is byte-exact");
+  await send("Target.createTarget", { url: `${base}/files/note.txt` });
+  await until("the browser to keep note.txt", () => existsSync(join(browserDownloads, "note.txt")));
+  assert.ok(!existsSync(join(out, "note.txt")), "a small text file is left to the browser");
+  console.log("ok  smart downloads → the archive moved to mid, the small file stayed in the browser");
+
+  // 8. "Move every download": a file Smart downloads would skip is taken over too.
   await inWorker(`chrome.storage.sync.set({ intercept: true })`);
   await send("Target.createTarget", { url: `${base}/files/auto.bin` });
   await until("mid to download auto.bin", () => existsSync(join(out, "auto.bin")));
   assert.ok(readFileSync(join(out, "auto.bin")).equals(payload), "auto.bin is byte-exact");
   await until("the browser's own download to be cancelled and erased",
-    async () => (await inWorker(`chrome.downloads.search({}).then((items) => items.length)`)) === 0);
+    async () => (await inWorker(`chrome.downloads.search({}).then((items) => items.filter((i) => i.finalUrl.endsWith("/auto.bin")).length)`)) === 0);
   assert.ok(!existsSync(join(browserDownloads, "auto.bin")), "the browser must not keep its own copy");
   console.log("ok  interception → mid took the download over, the browser's copy was cancelled");
 
@@ -202,19 +215,26 @@ try {
   //     on-page button is injected, and the detected item downloads through mid.
   const { targetId } = await send("Target.createTarget", { url: `${base}/watch` });
   const page = (await send("Target.attachToTarget", { targetId, flatten: true })).sessionId;
+  // The first time a fresh browser profile draws text in a given font, the page can stall for
+  // tens of seconds (measured: ~30 s in Edge on macOS, once for the page's font and once for
+  // the button's). Page calls therefore get a long timeout; this is font loading, not mid.
   const inPage = async (expression) =>
-    (await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, page)).result.value;
+    (await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, page, 180_000)).result.value;
+  await inPage(`document.body.offsetHeight`);
   const found = await until("the worker to detect the video", async () => {
+    // The page loads the media (again on each try, so a worker that was asleep and had to be
+    // woken by the request is covered too).
+    await inPage(`fetch("/media/clip.mp4").then((r) => r.status)`);
     const tabs = await inWorker(`chrome.tabs.query({}).then((tabs) => tabs.filter((t) => (t.url || "").endsWith("/watch")).map((t) => t.id))`);
     if (!tabs.length) return null;
     const state = await inWorker(`loadTab(${tabs[0]})`);
     return state.items.length ? { tab: tabs[0], state } : null;
-  });
+  }, 60_000);
   assert.deepEqual(found.state.items.map((item) => [item.kind, item.name, item.bytes]), [["video", "clip.mp4", clip.length]]);
   assert.equal(await inWorker(`chrome.action.getBadgeText({ tabId: ${found.tab} })`), "1");
   // Hovering the player brings up the button (the content script runs in the page).
   await inPage(`document.getElementById("v").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))`);
-  await until("the on-page button", () => inPage(`getComputedStyle(document.getElementById("mid-download-host") || document.body).display === "block"`));
+  await until("the on-page button", () => inPage(`getComputedStyle(document.getElementById("mid-download-host") || document.body).display === "block"`), 200_000);
   assert.deepEqual(await inWorker(`sendToMid({ url: ${JSON.stringify(found.state.items[0].url)}, referrer: "${base}/watch" })`), { ok: true });
   await until("mid to download clip.mp4", () => existsSync(join(out, "clip.mp4")));
   assert.ok(readFileSync(join(out, "clip.mp4")).equals(clip), "clip.mp4 is byte-exact");

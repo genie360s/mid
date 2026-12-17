@@ -4,28 +4,27 @@
     <meta charset="UTF-8" />
     <title>mid extension options</title>
     <style>
-      body { font-family: system-ui, sans-serif; max-width: 34rem; margin: 2rem auto; padding: 0 1rem; color: #e5e7eb; background: #0b0d10; }
+      body { font-family: system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; padding: 0 1rem; color: #e5e7eb; background: #0b0d10; }
       h1 { font-size: 1.1rem; }
-      label { display: flex; align-items: center; gap: 0.6rem; margin: 1rem 0; }
-      .hint { color: #9ca3af; font-size: 0.85rem; line-height: 1.5; }
+      label { display: flex; align-items: center; gap: 0.6rem; margin: 1rem 0 0.3rem; }
+      .hint { color: #9ca3af; font-size: 0.85rem; line-height: 1.5; margin: 0 0 0 1.7rem; }
       code { background: #1b1f27; padding: 0.1rem 0.35rem; border-radius: 0.3rem; }
     </style>
   </head>
   <body>
     <h1>mid — browser integration</h1>
-    <label>
-      <input type="checkbox" id="intercept" />
-      Intercept browser downloads and send them to mid
-    </label>
+    <label><input type="checkbox" id="smart" /> Smart downloads</label>
     <p class="hint">
-      When on, files you download in the browser are cancelled and handed to the mid app instead.
-      You can always right-click a link, image, video, or audio and choose
-      <em>Download with mid</em>, or click the toolbar button to capture the current page URL.
+      Downloads worth a download manager — files of 2 MB or more, archives, installers, disk
+      images, video and audio — move to mid automatically. Everything else stays in the browser.
     </p>
-    <p class="hint">
+    <label><input type="checkbox" id="intercept" /> Move every download to mid</label>
+    <p class="hint">Not just the ones Smart downloads would pick.</p>
+    <p class="hint" style="margin-top: 1.5rem">
+      In both modes a download moves only if mid is running and can fetch the very same file;
+      otherwise (mid closed, or a file that needs your login) the browser downloads it as usual.
       Needs mid registered with this browser (<code>mid browser install</code>) and running
-      (the desktop app, or <code>mid daemon --detach</code>). If mid is not running, the browser
-      downloads the file itself as usual.
+      (the desktop app, or <code>mid daemon --detach</code>).
     </p>
     <script src="options.js"></script>
   </body>

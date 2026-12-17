@@ -35,5 +35,38 @@ async function render() {
     $("items").append(empty);
   }
   $("page").addEventListener("click", () => download($("page"), tab.url));
+
+  // The Smart downloads switch.
+  const settings = await chrome.storage.sync.get({ smart: true, intercept: false });
+  const show = () => ($("smart-state").textContent = settings.intercept ? "all downloads" : settings.smart ? "on" : "off");
+  $("smart").checked = settings.smart || settings.intercept;
+  show();
+  $("smart").addEventListener("change", () => {
+    // Switching it off turns off "move everything" too; switching it on means smart mode.
+    Object.assign(settings, { smart: $("smart").checked, intercept: false });
+    chrome.storage.sync.set(settings);
+    show();
+  });
+
+  // Downloads the browser is running right now can be moved to mid by hand.
+  const running = await chrome.downloads.search({ state: "in_progress" });
+  $("running").replaceChildren(...running.map((item) => {
+    const row = document.createElement("li");
+    const name = (item.filename || item.finalUrl || item.url).split(/[\\/]/).pop();
+    const info = Object.assign(document.createElement("div"), { className: "info", title: item.finalUrl || item.url });
+    info.append(
+      Object.assign(document.createElement("div"), { className: "name", textContent: name }),
+      Object.assign(document.createElement("div"), { className: "meta", textContent: `downloading in the browser${megabytes(item.totalBytes)}` }),
+    );
+    const button = Object.assign(document.createElement("button"), { textContent: "Move to mid" });
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      const result = await chrome.runtime.sendMessage({ type: "mid:move", id: item.id });
+      button.textContent = result.ok ? "Moved ✓" : "Kept in browser";
+      $("status").textContent = result.ok ? "" : `mid: ${result.error}`;
+    });
+    row.append(info, button);
+    return row;
+  }));
 }
 render();

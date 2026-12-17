@@ -212,6 +212,8 @@ async fn main() -> Result<()> {
             referrer: None,
             cookies: None,
             user_agent: None,
+            verify: false,
+            expect_size: None,
         }))?,
         Command::Grab { url, dir, output } => grab(&dl, &url, dir, output).await?,
         Command::Spider {
@@ -271,7 +273,7 @@ async fn main() -> Result<()> {
                 overwrite,
                 safety: safety::Policy {
                     enabled: !no_screen,
-                    scanner: None,
+                    ..Default::default()
                 },
             };
 
@@ -362,7 +364,7 @@ fn scan(path: &Path) -> Result<()> {
     if !path.is_file() {
         anyhow::bail!("{} is not a file", path.display());
     }
-    let report = safety::screen(path, &released_name(path), &safety::Policy::default());
+    let report = safety::screen(path, &released_name(path), None, &safety::Policy::default());
     println!("{:?}  {}", report.verdict, path.display());
     print_report(&report);
     if report.verdict != Verdict::Clean {
@@ -374,7 +376,7 @@ fn scan(path: &Path) -> Result<()> {
 /// `mid accept <file>` — release a held file. It is screened again first, so a file a scanner
 /// identifies as malware still needs `--force`.
 fn accept_file(held: &Path, force: bool) -> Result<()> {
-    let report = safety::screen(held, &released_name(held), &safety::Policy::default());
+    let report = safety::screen(held, &released_name(held), None, &safety::Policy::default());
     if report.verdict == Verdict::Malicious && !force {
         print_report(&report);
         anyhow::bail!("flagged as malware; delete it, or pass --force to keep it anyway");
@@ -436,6 +438,8 @@ async fn spider(
                 referrer: Some(url.to_string()),
                 cookies: None,
                 user_agent: None,
+                verify: false,
+                expect_size: None,
             });
             match mid_core::ipc::send(&info, &msg) {
                 Ok(mid_core::nmh::HostReply::Ok { .. }) => queued += 1,

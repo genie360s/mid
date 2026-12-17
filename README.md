@@ -72,7 +72,7 @@ accept or delete it — the model browsers use for "dangerous download" warnings
 |---|---|---|
 | Static inspection | an executable behind a harmless name (`invoice.pdf` that is really a Windows/ELF/Mach-O binary), double extensions (`invoice.pdf.exe`), hidden-extension padding, text-direction tricks | suspicious |
 | Scanners already on the machine | **Microsoft Defender** (Windows), **ClamAV** (any OS where it is installed), **Gatekeeper** signature/notarization for macOS `.dmg`/`.pkg`, plus any scanner you configure in Options | malicious on a detection |
-| The "not sure" rule | a program, installer, script or macro document that **no scanner cleared** | suspicious |
+| The "not sure" rule | a program, installer, script or macro document that **nothing vouches for**: no scanner cleared it *and* it did not come over HTTPS from a trusted publisher (Microsoft, Apple, Mozilla and a few more by default; edit the list in Options) | suspicious |
 
 Independently of the verdict, every download is stamped the way browsers stamp theirs (macOS
 `com.apple.quarantine`, Windows `Zone.Identifier`), so the operating system's own protection
@@ -135,8 +135,13 @@ in flight at a handover — or at a reboot — resume by themselves.
    **Load unpacked** and select the `extension/` folder.
 3. Browse. When a page loads a video, audio file or an HLS/DASH stream, the toolbar icon shows
    a count; click it for the list, or hover the player and press **Download with mid**.
-   Right-click → **Download with mid** works on any link, and *intercept downloads* (in the
-   extension's options) hands every browser download to mid.
+   Right-click → **Download with mid** works on any link.
+4. **Smart downloads** (a switch in the popup, on by default): downloads worth a download
+   manager — 2 MB or more, archives, installers, disk images, video, audio — move from the
+   browser to mid automatically; small files stay in the browser. A download the browser is
+   already running can be moved by hand with **Move to mid**. mid first checks it can fetch
+   the very same file; if it cannot (mid closed, or a file behind your login) the browser
+   keeps the download.
 
 To notice media the extension has to see the responses of every page you visit, so it asks
 for access to all sites; it looks at headers only and sends nothing anywhere except the

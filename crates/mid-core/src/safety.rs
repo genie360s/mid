@@ -12,8 +12,10 @@
 //! 2. **Scanners** the machine already has: a user-configured command ([`ScannerCommand`]),
 //!    Microsoft Defender (Windows), ClamAV (anywhere it is installed), and Gatekeeper's
 //!    signature/notarization assessment for macOS installers. A detection is *malicious*.
-//! 3. **The "not sure" rule**: a program/installer/script type that no scanner cleared is
-//!    *suspicious* — mid does not guess.
+//! 3. **The "not sure" rule**: a program/installer/script that nothing vouches for is
+//!    *suspicious* — mid does not guess. Two things can vouch for it: a scanner that cleared
+//!    it, or its **source** — it was fetched over HTTPS (so the server's identity is
+//!    cryptographically verified) from a publisher the user trusts ([`Policy::trusted_hosts`]).
 //!
 //! Independently of the verdict, [`mark_origin`] stamps the file the way browsers do (macOS
 //! `com.apple.quarantine`, Windows `Zone.Identifier`), so the operating system's own checks
@@ -74,6 +76,33 @@ pub struct Policy {
     /// An additional scanner to run on every download.
     #[serde(default)]
     pub scanner: Option<ScannerCommand>,
+    /// Publishers whose own download servers are trusted: a program fetched over HTTPS from
+    /// one of these domains (or a subdomain) is not held merely because no scanner could
+    /// check it. Deception checks and scanner detections still apply to it.
+    #[serde(default = "default_trusted_hosts")]
+    pub trusted_hosts: Vec<String>,
+}
+
+/// Vendors' own distribution domains. Deliberately short and first-party only: no general
+/// file hosts (anyone can upload there).
+fn default_trusted_hosts() -> Vec<String> {
+    [
+        "microsoft.com",
+        "windowsupdate.com",
+        "apple.com",
+        "mozilla.org",
+        "mozilla.net",
+        "dl.google.com",
+        "ubuntu.com",
+        "debian.org",
+        "fedoraproject.org",
+        "kernel.org",
+        "python.org",
+        "nodejs.org",
+        "rust-lang.org",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 impl Default for Policy {
@@ -81,7 +110,28 @@ impl Default for Policy {
         Policy {
             enabled: true,
             scanner: None,
+            trusted_hosts: default_trusted_hosts(),
         }
+    }
+}
+
+impl Policy {
+    /// The trusted publisher domain that `origin` belongs to, if it is an `https` URL on one.
+    /// Plain `http` never qualifies: without TLS the server's identity is unverified.
+    fn trusted_source(&self, origin: &str) -> Option<&str> {
+        let url = url::Url::parse(origin).ok()?;
+        let host = url.host_str()?.to_ascii_lowercase();
+        if url.scheme() != "https" {
+            return None;
+        }
+        self.trusted_hosts
+            .iter()
+            .map(|d| d.trim().trim_start_matches('.'))
+            .find(|d| {
+                !d.is_empty()
+                    && (host == d.to_ascii_lowercase()
+                        || host.ends_with(&format!(".{}", d.to_ascii_lowercase())))
+            })
     }
 }
 
@@ -409,18 +459,25 @@ fn run_scanners(
 // ---- the screen ----
 
 /// Screen `file` (still under its temporary name), judged as if it were called `name`.
-/// Blocking: reads the file's head and may run external scanners.
-pub fn screen(file: &Path, name: &str, policy: &Policy) -> Report {
+/// `origin` is the URL it was downloaded from, when known. Blocking: reads the file's head and
+/// may run external scanners.
+pub fn screen(file: &Path, name: &str, origin: Option<&str>, policy: &Policy) -> Report {
     let mut head = Vec::with_capacity(HEAD_LEN);
     if let Ok(f) = std::fs::File::open(file) {
         let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, HEAD_LEN as u64), &mut head);
     }
     let risky = is_risky_name(name) || sniff_executable(&head).is_some();
-    judge(name, &head, run_scanners(file, name, risky, policy))
+    let source = origin.and_then(|o| policy.trusted_source(o));
+    judge(name, &head, run_scanners(file, name, risky, policy), source)
 }
 
 /// Combine static findings and scanner answers into a verdict (pure).
-fn judge(name: &str, head: &[u8], scans: Vec<(&'static str, Scan)>) -> Report {
+fn judge(
+    name: &str,
+    head: &[u8],
+    scans: Vec<(&'static str, Scan)>,
+    trusted_source: Option<&str>,
+) -> Report {
     let mut reasons = inspect(name, head);
     let mut verdict = if reasons.is_empty() {
         Verdict::Clean
@@ -444,10 +501,18 @@ fn judge(name: &str, head: &[u8], scans: Vec<(&'static str, Scan)>) -> Report {
     }
     let risky = is_risky_name(name) || sniff_executable(head).is_some();
     if risky && cleared_by.is_empty() && verdict == Verdict::Clean {
-        verdict = Verdict::Suspicious;
-        reasons.push(
-            "this file type can run code and no malware scanner was available to check it".into(),
-        );
+        match trusted_source {
+            // Nothing scanned it, but it came straight from a publisher the user trusts.
+            Some(domain) => cleared_by.push(format!("trusted source {domain} (HTTPS)")),
+            None => {
+                verdict = Verdict::Suspicious;
+                reasons.push(
+                    "this file type can run code, no malware scanner was available to check it, \
+                     and it did not come from a trusted site"
+                        .into(),
+                );
+            }
+        }
     }
     Report {
         verdict,
@@ -621,25 +686,31 @@ mod tests {
     fn verdict_rules() {
         let none = Vec::new;
         // Inert, honest file: clean without any scanner.
-        assert_eq!(judge("a.pdf", PDF, none()).verdict, Verdict::Clean);
+        assert_eq!(judge("a.pdf", PDF, none(), None).verdict, Verdict::Clean);
         // A program nobody checked: not sure → suspicious.
-        let unsure = judge("setup.exe", &pe(), vec![("ClamAV", Scan::NoAnswer)]);
+        let unsure = judge("setup.exe", &pe(), vec![("ClamAV", Scan::NoAnswer)], None);
         assert_eq!(unsure.verdict, Verdict::Suspicious);
         assert!(unsure.reasons[0].contains("no malware scanner"));
         // An extensionless native binary (a normal Unix program) is treated the same way.
         assert_eq!(
-            judge("tool", b"\x7fELF", none()).verdict,
+            judge("tool", b"\x7fELF", none(), None).verdict,
             Verdict::Suspicious
         );
-        let cleared = judge("tool", b"\x7fELF", vec![("ClamAV", Scan::Clean)]);
+        let cleared = judge("tool", b"\x7fELF", vec![("ClamAV", Scan::Clean)], None);
         assert_eq!(cleared.verdict, Verdict::Clean);
         // The same program cleared by a scanner: clean.
-        let cleared = judge("setup.exe", &pe(), vec![("ClamAV", Scan::Clean)]);
+        let cleared = judge("setup.exe", &pe(), vec![("ClamAV", Scan::Clean)], None);
         assert_eq!(cleared.verdict, Verdict::Clean);
         assert_eq!(cleared.cleared_by, vec!["ClamAV"]);
         // A scanner's all-clear does not excuse a deceptive name.
         assert_eq!(
-            judge("invoice.pdf.exe", &pe(), vec![("ClamAV", Scan::Clean)]).verdict,
+            judge(
+                "invoice.pdf.exe",
+                &pe(),
+                vec![("ClamAV", Scan::Clean)],
+                None
+            )
+            .verdict,
             Verdict::Suspicious
         );
         // An unsigned installer is not sure, even if another scanner found nothing.
@@ -650,6 +721,7 @@ mod tests {
                 ("Gatekeeper", Scan::Unverified("not signed".into())),
                 ("ClamAV", Scan::Clean),
             ],
+            None,
         );
         assert_eq!(unsigned.verdict, Verdict::Suspicious);
         // A detection wins over everything, including another scanner's all-clear.
@@ -660,9 +732,59 @@ mod tests {
                 ("custom scanner", Scan::Clean),
                 ("ClamAV", Scan::Infected("Eicar-Signature".into())),
             ],
+            None,
         );
         assert_eq!(bad.verdict, Verdict::Malicious);
         assert_eq!(bad.reasons, vec!["ClamAV detected Eicar-Signature"]);
+    }
+
+    #[test]
+    fn a_program_from_a_trusted_publisher_over_https_is_not_held() {
+        let policy = Policy::default();
+        assert_eq!(
+            policy.trusted_source("https://download.microsoft.com/x/setup.exe"),
+            Some("microsoft.com")
+        );
+        assert_eq!(
+            policy.trusted_source("https://MICROSOFT.com/setup.exe"),
+            Some("microsoft.com")
+        );
+        // Not trusted: no TLS, look-alike domains, a trusted name used as a subdomain or path.
+        for url in [
+            "http://download.microsoft.com/setup.exe",
+            "https://microsoft.com.evil.example/setup.exe",
+            "https://notmicrosoft.com/setup.exe",
+            "https://evil.example/microsoft.com/setup.exe",
+            "ftp://microsoft.com/setup.exe",
+            "not a url",
+        ] {
+            assert_eq!(policy.trusted_source(url), None, "{url}");
+        }
+
+        // The user's case: an installer from the publisher's own server, no scanner around.
+        let official = judge(
+            "setup.exe",
+            &pe(),
+            vec![("ClamAV", Scan::NoAnswer)],
+            Some("microsoft.com"),
+        );
+        assert_eq!(official.verdict, Verdict::Clean);
+        assert_eq!(
+            official.cleared_by,
+            vec!["trusted source microsoft.com (HTTPS)"]
+        );
+        // A trusted source does not excuse deception or outrank a detection.
+        assert_eq!(
+            judge("invoice.pdf.exe", &pe(), Vec::new(), Some("microsoft.com")).verdict,
+            Verdict::Suspicious
+        );
+        let detected = judge(
+            "setup.exe",
+            &pe(),
+            vec![("ClamAV", Scan::Infected("X".into()))],
+            Some("microsoft.com"),
+        );
+        assert_eq!(detected.verdict, Verdict::Malicious);
     }
 
     #[test]
@@ -688,37 +810,37 @@ mod tests {
         let file = dir.path().join("a.pdf");
         std::fs::write(&file, PDF).unwrap();
         let scanner = |script: &str| Policy {
-            enabled: true,
             scanner: Some(ScannerCommand {
                 program: "/bin/sh".into(),
                 args: vec!["-c".into(), script.into(), "sh".into(), "{file}".into()],
             }),
+            ..Default::default()
         };
         // The scanner really receives the path: it succeeds only if that file exists.
-        let ok = screen(&file, "a.pdf", &scanner("test -f \"$1\""));
+        let ok = screen(&file, "a.pdf", None, &scanner("test -f \"$1\""));
         assert_eq!(ok.verdict, Verdict::Clean);
         assert!(ok.cleared_by.contains(&"custom scanner".to_string()));
 
-        let bad = screen(&file, "a.pdf", &scanner("echo Test.Virus; exit 1"));
+        let bad = screen(&file, "a.pdf", None, &scanner("echo Test.Virus; exit 1"));
         assert_eq!(bad.verdict, Verdict::Malicious);
         assert!(bad.reasons[0].contains("Test.Virus"), "{:?}", bad.reasons);
 
         // A configured scanner that cannot run is not a pass: the file is held.
         let missing = Policy {
-            enabled: true,
             scanner: Some(ScannerCommand {
                 program: "/nonexistent/scanner".into(),
                 args: vec![],
             }),
+            ..Default::default()
         };
-        let unrun = screen(&file, "a.pdf", &missing);
+        let unrun = screen(&file, "a.pdf", None, &missing);
         assert_eq!(unrun.verdict, Verdict::Suspicious);
         assert_eq!(unrun.reasons, vec!["custom scanner: could not be run"]);
 
         // A scanner that exits at once but leaves a child holding its output pipe must not
         // hang the screen.
         let started = Instant::now();
-        let lingering = screen(&file, "a.pdf", &scanner("sleep 30 & exit 0"));
+        let lingering = screen(&file, "a.pdf", None, &scanner("sleep 30 & exit 0"));
         assert_eq!(lingering.verdict, Verdict::Clean);
         assert!(
             started.elapsed() < Duration::from_secs(10),

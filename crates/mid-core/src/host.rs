@@ -57,6 +57,8 @@ pub struct Host {
     closing: AtomicBool,
     stop: watch::Sender<Option<Stop>>,
     ipc: Mutex<Option<IpcInfo>>,
+    /// For the one request that has to wait on the network (a verified capture).
+    runtime: tokio::runtime::Handle,
 }
 
 impl Host {
@@ -92,6 +94,7 @@ impl Host {
             closing: AtomicBool::new(false),
             stop: watch::channel(None).0,
             ipc: Mutex::new(None),
+            runtime: tokio::runtime::Handle::current(),
         });
 
         // Persist whenever a download settles or disappears. Progress ticks are skipped: the
@@ -190,10 +193,41 @@ impl Host {
         if !matches!(scheme.as_deref(), Some("http" | "https" | "ftp")) {
             return HostReply::error("only http, https and ftp URLs can be downloaded");
         }
+        if req.verify {
+            if let Err(why) = self.can_fetch_like_the_browser(&req) {
+                return HostReply::error(format!("{why}; left to the browser"));
+            }
+        }
         let filename = req.filename.as_deref().map(sanitize_filename);
         tracing::info!(target: "mid_core::host", url = %req.url, "captured download");
         let id = self.add(req.url, None, None, filename);
         HostReply::ok(format!("queued #{id}"))
+    }
+
+    /// The browser already has this download and offers to hand it over. Only accept if mid,
+    /// with its own connection (no browser cookies), reaches the same file: the probe must
+    /// succeed, must not land on a web page (a login or error page), and must agree on the
+    /// size when both sides know it. Blocks on the network: IPC threads only, never async code.
+    fn can_fetch_like_the_browser(&self, req: &CaptureRequest) -> std::result::Result<(), String> {
+        let downloader = self.manager.downloader().clone();
+        let url = req.url.clone();
+        let probed = self.runtime.block_on(async move {
+            tokio::time::timeout(std::time::Duration::from_secs(10), downloader.probe(&url)).await
+        });
+        let info = match probed {
+            Ok(Ok(info)) => info,
+            Ok(Err(e)) => return Err(format!("mid could not reach this download ({e})")),
+            Err(_) => return Err("mid could not reach this download in time".into()),
+        };
+        if info.kind == crate::detect::ResourceKind::Webpage {
+            return Err("mid gets a web page instead of the file (it may need your login)".into());
+        }
+        match (req.expect_size, info.size) {
+            (Some(browser), Some(mid)) if browser != mid => Err(format!(
+                "mid sees a different file ({mid} bytes, the browser has {browser})"
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Answer one IPC request.

@@ -1,10 +1,10 @@
-// Persist the "intercept downloads" toggle in synced extension storage.
-const box = document.getElementById("intercept");
+// Persist the two download switches in synced extension storage.
+const DEFAULTS = { smart: true, intercept: false };
 
-chrome.storage.sync.get({ intercept: false }, (cfg) => {
-  box.checked = cfg.intercept;
-});
-
-box.addEventListener("change", () => {
-  chrome.storage.sync.set({ intercept: box.checked });
+chrome.storage.sync.get(DEFAULTS, (settings) => {
+  for (const key of Object.keys(DEFAULTS)) {
+    const box = document.getElementById(key);
+    box.checked = settings[key];
+    box.addEventListener("change", () => chrome.storage.sync.set({ [key]: box.checked }));
+  }
 });

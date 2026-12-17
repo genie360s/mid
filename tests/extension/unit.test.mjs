@@ -20,8 +20,8 @@ const event = () => {
  * Load background.js into a fresh context. `host` decides how the native host answers:
  * a reply object, or `{ lastError: "..." }` for a host that could not be reached.
  */
-function loadWorker({ host = { type: "ok", message: "queued #1" }, intercept = false } = {}) {
-  const log = { native: [], menus: [], cancelled: [], erased: [], badge: [], title: [], tabBadge: {} };
+function loadWorker({ host = { type: "ok", message: "queued #1" }, settings = {}, browserDownloads = [] } = {}) {
+  const log = { native: [], menus: [], cancelled: [], erased: [], badge: [], title: [], tabBadge: {}, removed: [] };
   const session = {}; // chrome.storage.session
   const chrome = {
     runtime: {
@@ -50,11 +50,14 @@ function loadWorker({ host = { type: "ok", message: "queued #1" }, intercept = f
     },
     downloads: {
       onDeterminingFilename: event(),
+      search: async ({ id }) => browserDownloads.filter((item) => item.id === id),
       cancel: (id, done) => (log.cancelled.push(id), done()),
+      removeFile: (id, done) => (log.removed.push(id), done()),
       erase: ({ id }) => log.erased.push(id),
     },
     storage: {
-      sync: { get: (defaults, done) => done({ ...defaults, intercept }) },
+      // Stored settings override the extension's own defaults, as in the browser.
+      sync: { get: (defaults, done) => done({ ...defaults, ...settings }) },
       session: {
         get: async (key) => (key in session ? { [key]: JSON.parse(session[key]) } : {}),
         set: async (entries) => Object.entries(entries).forEach(([k, v]) => (session[k] = JSON.stringify(v))),
@@ -212,25 +215,49 @@ test("the popup and the on-page button download through the worker", async () =>
   assert.deepEqual(down.chrome.runtime.onMessage.fire({ type: "something-else" }, {}, () => {}), [false]);
 });
 
-const download = { id: 7, url: "https://a.example/redirect", finalUrl: "https://cdn.example/setup.zip", filename: "setup.zip", referrer: "https://a.example/" };
-
-test("interception is off by default: browser downloads are untouched", async () => {
-  const { chrome, log } = loadWorker({ intercept: false });
-  const returned = chrome.downloads.onDeterminingFilename.fire(download);
+const MB = 1024 * 1024;
+/** Fire a browser download at the worker and report whether it was offered to mid. */
+async function offered(settings, item) {
+  const { chrome, log } = loadWorker({ settings });
+  const returned = chrome.downloads.onDeterminingFilename.fire({ id: 1, url: "https://h.example/f", finalUrl: "https://h.example/f", ...item });
   await settle();
-  assert.deepEqual(log.native, []);
-  assert.deepEqual(log.cancelled, []);
   assert.deepEqual(returned, [undefined], "the listener must not claim it will suggest a filename");
+  return log.native.length === 1;
+}
+
+test("smart downloads (the default) moves what is worth it and leaves the rest to the browser", async () => {
+  const defaults = {}; // nothing stored: the extension's own defaults apply
+  assert.equal(await offered(defaults, { filename: "ubuntu.iso", fileSize: 4000 * MB }), true, "large file");
+  assert.equal(await offered(defaults, { filename: "tool.zip", fileSize: 40_000 }), true, "archive, whatever its size");
+  assert.equal(await offered(defaults, { filename: "Setup.EXE", fileSize: 0 }), true, "installer of unknown size");
+  assert.equal(await offered(defaults, { filename: "clip.mp4", fileSize: 900_000 }), true, "media");
+  assert.equal(await offered(defaults, { filename: "data.bin", fileSize: 0, totalBytes: 3 * MB }), true, "size known only as totalBytes");
+  assert.equal(await offered(defaults, { filename: "notes.txt", fileSize: 12_000 }), false, "small text file");
+  assert.equal(await offered(defaults, { filename: "photo.jpg", fileSize: 600_000 }), false, "ordinary image");
+  assert.equal(await offered(defaults, { filename: "invoice.pdf", fileSize: 0 }), false, "small document of unknown size");
 });
 
-test("intercepted download is handed to mid, then cancelled and erased in the browser", async () => {
-  const { chrome, log } = loadWorker({ intercept: true });
+test("the switches: off leaves everything to the browser, 'every download' moves everything", async () => {
+  const big = { filename: "ubuntu.iso", fileSize: 4000 * MB };
+  const small = { filename: "notes.txt", fileSize: 12_000 };
+  assert.equal(await offered({ smart: false }, big), false);
+  assert.equal(await offered({ smart: false }, small), false);
+  assert.equal(await offered({ smart: false, intercept: true }, small), true);
+  assert.equal(await offered({ smart: true, intercept: true }, small), true);
+});
+
+const download = { id: 7, url: "https://a.example/redirect", finalUrl: "https://cdn.example/setup.zip", filename: "setup.zip", referrer: "https://a.example/", fileSize: 5 * MB };
+
+test("a moved download asks mid to verify it, then is cancelled, removed and erased in the browser", async () => {
+  const { chrome, log } = loadWorker();
   chrome.downloads.onDeterminingFilename.fire(download);
   await settle();
   assert.deepEqual(log.native[0].message, {
     type: "capture", url: "https://cdn.example/setup.zip", filename: "setup.zip", referrer: "https://a.example/",
+    verify: true, expect_size: 5 * MB,
   });
   assert.deepEqual(log.cancelled, [7]);
+  assert.deepEqual(log.removed, [7], "a copy the browser already finished is deleted too");
   assert.deepEqual(log.erased, [7]);
 });
 
@@ -239,32 +266,48 @@ test("a download is never cancelled unless mid accepted it", async () => {
     { lastError: "Specified native messaging host not found." }, // host not installed
     { lastError: "Native host has exited." }, // host crashed
     { type: "error", message: "mid is not running" }, // host up, app down
+    { type: "error", message: "mid gets a web page instead of the file (it may need your login); left to the browser" },
   ];
   for (const host of failures) {
-    const { chrome, log } = loadWorker({ intercept: true, host });
+    const { chrome, log } = loadWorker({ host });
     chrome.downloads.onDeterminingFilename.fire(download);
     await settle();
     assert.equal(log.native.length, 1);
-    assert.deepEqual(log.cancelled, [], `cancelled although the host said ${JSON.stringify(host)}`);
+    assert.deepEqual([log.cancelled, log.removed, log.erased], [[], [], []], `touched although the host said ${JSON.stringify(host)}`);
   }
   // A blob: download exists only inside the browser; mid could never fetch it.
-  const { chrome, log } = loadWorker({ intercept: true });
+  const { chrome, log } = loadWorker({ settings: { intercept: true } });
   chrome.downloads.onDeterminingFilename.fire({ id: 9, url: "blob:https://x/1", finalUrl: "blob:https://x/1", filename: "export.csv" });
   await settle();
   assert.deepEqual([log.native, log.cancelled], [[], []]);
 });
 
-test("options page loads and persists the intercept toggle", () => {
-  const stored = { intercept: true };
-  const listeners = {};
-  const box = { checked: false, addEventListener: (name, fn) => (listeners[name] = fn) };
+test("'Move to mid' hands over a download the browser is already running", async () => {
+  const running = { id: 3, url: "https://cdn.example/big.iso", finalUrl: "https://cdn.example/big.iso", filename: "/Users/me/Downloads/big.iso", totalBytes: 700 * MB };
+  const moved = loadWorker({ settings: { smart: false }, browserDownloads: [running] });
+  assert.deepEqual(await moved.ask({ type: "mid:move", id: 3 }), { ok: true });
+  // Only the file name is sent, never the local path.
+  assert.deepEqual(moved.log.native[0].message, { type: "capture", url: "https://cdn.example/big.iso", filename: "big.iso", verify: true, expect_size: 700 * MB });
+  await settle();
+  assert.deepEqual(moved.log.cancelled, [3]);
+
+  const refused = loadWorker({ host: { type: "error", message: "mid is not running" }, browserDownloads: [running] });
+  assert.deepEqual(await refused.ask({ type: "mid:move", id: 3 }), { ok: false, error: "mid is not running" });
+  assert.deepEqual(refused.log.cancelled, []);
+  assert.deepEqual(await refused.ask({ type: "mid:move", id: 99 }), { ok: false, error: "that download is gone" });
+});
+
+test("options page loads and saves both switches", () => {
+  const stored = { smart: false }; // intercept not stored: its default (off) applies
+  const boxes = { smart: { checked: null }, intercept: { checked: null } };
+  for (const box of Object.values(boxes)) box.addEventListener = (name, fn) => (box[name] = fn);
   const context = vm.createContext({
-    document: { getElementById: (id) => (id === "intercept" ? box : null) },
+    document: { getElementById: (id) => boxes[id] },
     chrome: { storage: { sync: { get: (defaults, done) => done({ ...defaults, ...stored }), set: (v) => Object.assign(stored, v) } } },
   });
   vm.runInContext(read("extension/options.js"), context);
-  assert.equal(box.checked, true, "the stored value is shown");
-  box.checked = false;
-  listeners.change();
-  assert.equal(stored.intercept, false, "a change is stored");
+  assert.deepEqual([boxes.smart.checked, boxes.intercept.checked], [false, false], "stored values and defaults are shown");
+  boxes.smart.checked = true;
+  boxes.smart.change();
+  assert.deepEqual(stored, { smart: true }, "a change is stored");
 });

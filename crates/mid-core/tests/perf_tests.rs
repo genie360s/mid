@@ -40,7 +40,7 @@ async fn throughput(size: usize, connections: u32) -> f64 {
         // Measure the transfer engine; the safety screen is measured on its own below.
         safety: Policy {
             enabled: false,
-            scanner: None,
+            ..Default::default()
         },
     };
     let started = Instant::now();
@@ -99,7 +99,7 @@ fn safety_screen_cost() {
     let file = dir.path().join("big.zip");
     std::fs::write(&file, vec![0u8; 64 * MIB]).unwrap();
     let started = Instant::now();
-    let report = mid_core::safety::screen(&file, "big.zip", &Policy::default());
+    let report = mid_core::safety::screen(&file, "big.zip", None, &Policy::default());
     println!(
         "perf: safety screen of a 64 MiB inert file: {:.1} ms ({:?}, cleared by {:?})",
         started.elapsed().as_secs_f64() * 1000.0,
