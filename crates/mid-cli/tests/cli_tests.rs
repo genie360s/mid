@@ -231,6 +231,10 @@ fn daemon_serves_cli_and_browser_until_shut_down() {
     assert_eq!(native_message(data.path(), &capture)["type"], "ok");
     let held = out.path().join("invoice.pdf.quarantined");
     wait_until("the quarantined file", || held.exists());
+    // The file is renamed a moment before the list entry changes status; wait for the entry.
+    wait_until("the entry to show as quarantined", || {
+        run(mid(data.path()).arg("list")).1.contains("quarantined")
+    });
     let (_, listing) = run(mid(data.path()).arg("list"));
     assert!(
         listing.contains("completed") && listing.contains("quarantined"),
