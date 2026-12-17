@@ -36,6 +36,23 @@ async function render() {
   }
   $("page").addEventListener("click", () => download($("page"), tab.url));
 
+  // Pictures the page is showing (asked of the page itself; absent on pages extensions cannot run in).
+  const pictures = await chrome.tabs.sendMessage(tab.id, { type: "mid:images" }, { frameId: 0 }).catch(() => []);
+  $("pictures-title").textContent = pictures.length ? `Pictures on this page (${pictures.length})` : "";
+  $("pictures").replaceChildren(...pictures.map((picture) => {
+    const row = document.createElement("li");
+    const name = picture.url.split(/[?#]/)[0].split("/").pop() || "picture";
+    const info = Object.assign(document.createElement("div"), { className: "info", title: picture.url });
+    info.append(
+      Object.assign(document.createElement("div"), { className: "name", textContent: name }),
+      Object.assign(document.createElement("div"), { className: "meta", textContent: `image · ${picture.width}×${picture.height}` }),
+    );
+    const button = Object.assign(document.createElement("button"), { textContent: "Download" });
+    button.addEventListener("click", () => download(button, picture.url, tab.url));
+    row.append(info, button);
+    return row;
+  }));
+
   // The Smart downloads switch.
   const settings = await chrome.storage.sync.get({ smart: true, intercept: false });
   const show = () => ($("smart-state").textContent = settings.intercept ? "all downloads" : settings.smart ? "on" : "off");

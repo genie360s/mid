@@ -192,8 +192,15 @@ async fn grab(host: App<'_>, url: String, dir: Option<String>) -> Result<String,
 }
 
 fn main() {
-    mid_core::logging::init(cfg!(debug_assertions));
     let data_dir = mid_core::host::data_dir(dirs::data_dir());
+    // A browser launched this executable as its native-messaging host (the app registers
+    // itself as that below): relay the extension's message to the running app and exit,
+    // without opening a window.
+    if mid_core::browser::launched_by_browser() {
+        let _ = mid_core::browser::bridge(&data_dir);
+        return;
+    }
+    mid_core::logging::init(cfg!(debug_assertions));
 
     // One host per data directory: a background daemon steps aside for the app; a second
     // copy of the app does not start.
@@ -207,6 +214,16 @@ fn main() {
         if let Err(e) = host.serve_ipc() {
             // The app still works; only the browser extension and CLI cannot reach it.
             tracing::warn!(target: "mid_app", error = %e, "IPC unavailable");
+        }
+        // Installing just the app must be enough for the browser extension to work.
+        if let (Ok(exe), Some(config)) = (std::env::current_exe(), dirs::config_dir()) {
+            match mid_core::browser::register_if_missing(&exe, &config, &data_dir) {
+                Ok(browsers) if !browsers.is_empty() => {
+                    tracing::info!(target: "mid_app", ?browsers, "registered as the browsers' native-messaging host")
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(target: "mid_app", error = %e, "browser registration failed"),
+            }
         }
         mid_core::Result::Ok(host)
     })

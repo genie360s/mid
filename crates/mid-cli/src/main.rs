@@ -172,11 +172,8 @@ enum SetupAction {
 async fn main() -> Result<()> {
     // Browsers launch a native-messaging host as `<path> chrome-extension://<id>/ [...]`.
     // Recognising that here lets the host manifest point straight at this binary.
-    if std::env::args()
-        .nth(1)
-        .is_some_and(|a| a.starts_with("chrome-extension://"))
-    {
-        return remote::nmh();
+    if mid_core::browser::launched_by_browser() {
+        return Ok(mid_core::browser::bridge(&data_dir())?);
     }
     let cli = Cli::parse();
     let dl = Downloader::new().context("failed to build HTTP client")?;
@@ -243,7 +240,7 @@ async fn main() -> Result<()> {
             checksum,
             no_screen,
         } => {
-            let info = dl.probe(&url).await.context("probe failed")?;
+            let info = dl.resolve(&url).await.context("probe failed")?;
             print_info(&info);
             // A streaming manifest isn't a plain file — assemble it with the media grabber.
             if let ResourceKind::Media(_) = info.kind {

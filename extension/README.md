@@ -47,7 +47,7 @@ may not read those folders, and a host launched from one hangs behind a permissi
 
 - **"Service worker (Inactive)"** on the extensions page is normal: the browser stops the
   worker when idle and restarts it on the next event. What it found is kept in session storage.
-- **Site access:** detection needs `<all_urls>` and `webRequest`. Response *headers* are
+- **Site access:** detection needs `<all_urls>`, `webRequest` and `cookies`. Response *headers* are
   inspected to recognise media; nothing is read from pages and nothing is sent anywhere except
   the address you choose, to mid on this machine.
 - **Not downloadable:** players that fetch signed, split audio/video chunks (YouTube and
@@ -55,8 +55,12 @@ may not read those folders, and a host launched from one hangs behind a permissi
   Tiny clips (under 300 KB) and stream segments are ignored on purpose.
 - A captured **stream** (`.m3u8` / `.mpd`) is assembled by mid into one file (`.ts` / `.mp4`).
   Separate audio and video tracks are not joined; encrypted streams are refused.
-- mid fetches with its own connection, so a download that needs the page's login cookies will
-  not work through mid yet.
+- mid fetches the file itself, so the extension tells it what the browser would send: the
+  page address, the browser's User-Agent and your cookies for that site (`cookies`
+  permission). They go only to mid on this machine; mid uses the cookies for that download
+  and never writes them to disk.
+- **Pictures** are listed from what the page displays (200×200 or larger), biggest first, and
+  the hover button works on them too.
 - Only `http`, `https` and `ftp` addresses are offered to mid.
 - A download moves **only after** mid has verified it can fetch the same file (it probes the
   address itself: an error, a login page, or a different size means "no") and has accepted

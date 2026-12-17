@@ -1,0 +1,289 @@
+//! Browser integration that every front end shares: registering mid as the browsers'
+//! native-messaging host, and being that host.
+//!
+//! Both the `mid` CLI and the desktop app can be the host: a browser launches the registered
+//! executable with the calling extension's origin as its first argument, and either binary
+//! then runs [`bridge`]. The desktop app registers itself on start ([`register_if_missing`]),
+//! so installing just the app is enough for the extension to work.
+
+#[cfg(windows)]
+use crate::error::Error;
+use crate::error::Result;
+use crate::ipc;
+use crate::nmh::{self, HostMessage, HostReply};
+use std::path::{Path, PathBuf};
+
+/// Native-messaging host name; must match `HOST` in `extension/background.js`.
+pub const HOST_NAME: &str = "ai.bsa.mid";
+/// ID of the extension in `extension/`, fixed by the `key` in its manifest (checked by
+/// `tests/extension/unit.test.mjs`). Store-published builds get their own IDs; add them to
+/// [`host_manifest`] when they exist.
+pub const EXTENSION_ID: &str = "dfkmcdjbegohbdlnanbcppohdhhcmmpe";
+
+/// A Chromium-family browser and where it looks for native-messaging hosts: a directory under
+/// the per-user config root on macOS and Linux, a registry key on Windows.
+struct Browser {
+    name: &'static str,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac: &'static str,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    linux: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    windows: &'static str,
+}
+
+#[rustfmt::skip]
+const BROWSERS: &[Browser] = &[
+    Browser { name: "Google Chrome", mac: "Google/Chrome", linux: "google-chrome", windows: r"Software\Google\Chrome" },
+    Browser { name: "Microsoft Edge", mac: "Microsoft Edge", linux: "microsoft-edge", windows: r"Software\Microsoft\Edge" },
+    Browser { name: "Chromium", mac: "Chromium", linux: "chromium", windows: r"Software\Chromium" },
+    Browser { name: "Brave", mac: "BraveSoftware/Brave-Browser", linux: "BraveSoftware/Brave-Browser", windows: r"Software\BraveSoftware\Brave-Browser" },
+];
+
+/// True when this process was launched by a browser as a native-messaging host: browsers pass
+/// the calling extension's origin as the first argument.
+pub fn launched_by_browser() -> bool {
+    std::env::args()
+        .nth(1)
+        .is_some_and(|a| a.starts_with("chrome-extension://"))
+}
+
+/// The host manifest browsers read. `path` points straight at the executable (the CLI or the
+/// desktop app), so no wrapper script is needed on any OS.
+pub fn host_manifest(exe: &Path) -> String {
+    let manifest = serde_json::json!({
+        "name": HOST_NAME,
+        "description": "mid download manager",
+        "path": exe,
+        "type": "stdio",
+        "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
+    });
+    format!("{manifest:#}\n")
+}
+
+/// Each installed browser's `NativeMessagingHosts/ai.bsa.mid.json` under `config_dir` (the
+/// per-user config root: `~/Library/Application Support`, `~/.config`).
+#[cfg(not(windows))]
+fn manifest_paths(config_dir: &Path) -> Vec<(&'static str, PathBuf)> {
+    BROWSERS
+        .iter()
+        .map(|b| {
+            (
+                b.name,
+                config_dir.join(if cfg!(target_os = "macos") {
+                    b.mac
+                } else {
+                    b.linux
+                }),
+            )
+        })
+        .filter(|(_, profile)| profile.is_dir()) // only browsers that are actually installed
+        .map(|(name, profile)| {
+            (
+                name,
+                profile
+                    .join("NativeMessagingHosts")
+                    .join(format!("{HOST_NAME}.json")),
+            )
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn reg(args: &[&str]) -> Result<()> {
+    let out = std::process::Command::new("reg").args(args).output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(Error::other(format!(
+            "reg {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+/// Register `exe` as the native-messaging host for every installed Chromium-family browser.
+/// Returns the browsers it was registered with. `config_dir` is the per-user config root;
+/// `data_dir` is mid's data directory (Windows keeps the manifest file there).
+pub fn register(exe: &Path, config_dir: &Path, data_dir: &Path) -> Result<Vec<&'static str>> {
+    let manifest = host_manifest(exe);
+    let mut done = Vec::new();
+    #[cfg(not(windows))]
+    {
+        let _ = data_dir;
+        for (name, path) in manifest_paths(config_dir) {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&path, &manifest)?;
+            done.push(name);
+        }
+    }
+    #[cfg(windows)]
+    {
+        // Windows browsers find the manifest through a per-user registry key.
+        let _ = config_dir;
+        let path = data_dir.join("mid").join(format!("{HOST_NAME}.json"));
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, &manifest)?;
+        for b in BROWSERS {
+            let key = format!(r"HKCU\{}\NativeMessagingHosts\{HOST_NAME}", b.windows);
+            reg(&[
+                "add",
+                &key,
+                "/ve",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &path.to_string_lossy(),
+                "/f",
+            ])?;
+            done.push(b.name);
+        }
+    }
+    Ok(done)
+}
+
+/// What the desktop app does on start: make sure browsers can reach mid, without disturbing a
+/// registration that already works (for instance one pointing at the `mid` CLI).
+pub fn register_if_missing(
+    exe: &Path,
+    config_dir: &Path,
+    data_dir: &Path,
+) -> Result<Vec<&'static str>> {
+    #[cfg(not(windows))]
+    let manifests: Vec<PathBuf> = manifest_paths(config_dir)
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect();
+    #[cfg(windows)]
+    let manifests = vec![data_dir.join("mid").join(format!("{HOST_NAME}.json"))];
+    // A registration works if its manifest names an executable that still exists.
+    let works = |path: &PathBuf| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|m| m["path"].as_str().map(|p| Path::new(p).exists()))
+            .unwrap_or(false)
+    };
+    if !manifests.is_empty() && manifests.iter().all(works) {
+        return Ok(Vec::new());
+    }
+    register(exe, config_dir, data_dir)
+}
+
+/// Undo [`register`]. Returns the browsers it was removed from.
+pub fn unregister(config_dir: &Path) -> Vec<&'static str> {
+    let mut done = Vec::new();
+    #[cfg(not(windows))]
+    for (name, path) in manifest_paths(config_dir) {
+        if std::fs::remove_file(&path).is_ok() {
+            done.push(name);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = config_dir;
+        for b in BROWSERS {
+            let key = format!(r"HKCU\{}\NativeMessagingHosts\{HOST_NAME}", b.windows);
+            if reg(&["delete", &key, "/f"]).is_ok() {
+                done.push(b.name);
+            }
+        }
+    }
+    done
+}
+
+/// Be the native-messaging host: read framed messages from the browser on stdin, forward each
+/// to the running mid host (the desktop app or the daemon) over loopback IPC, and write the
+/// reply to stdout. Blocking — a short-lived process the browser launches per message.
+pub fn bridge(data_dir: &Path) -> Result<()> {
+    let info = ipc::read_info(&ipc::ipc_path(data_dir)).ok();
+    let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
+    nmh::serve(stdin.lock(), stdout.lock(), |msg| match (&info, msg) {
+        // Only what a browser legitimately needs crosses this bridge.
+        (Some(i), msg @ (HostMessage::Capture(_) | HostMessage::Ping)) => {
+            ipc::send(i, &msg).unwrap_or_else(|_| HostReply::error("mid is not running"))
+        }
+        (None, _) => HostReply::error("mid is not running"),
+        (Some(_), _) => HostReply::error("not available to browser extensions"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_manifest_is_what_browsers_expect() {
+        let m: serde_json::Value =
+            serde_json::from_str(&host_manifest(Path::new("/opt/mid/bin/mid"))).unwrap();
+        assert_eq!(m["name"], HOST_NAME);
+        assert_eq!(m["type"], "stdio");
+        assert_eq!(m["path"], "/opt/mid/bin/mid");
+        assert_eq!(
+            m["allowed_origins"][0],
+            "chrome-extension://dfkmcdjbegohbdlnanbcppohdhhcmmpe/"
+        );
+        // Chrome extension ids are 32 characters in a–p.
+        assert!(
+            EXTENSION_ID.len() == 32 && EXTENSION_ID.bytes().all(|b| (b'a'..=b'p').contains(&b))
+        );
+    }
+
+    /// The desktop app registers itself for installed browsers, keeps a registration that
+    /// works, and repairs one whose executable is gone.
+    #[cfg(not(windows))]
+    #[test]
+    fn app_registers_itself_only_where_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, data) = (dir.path().join("config"), dir.path().join("data"));
+        let chrome = config.join(if cfg!(target_os = "macos") {
+            "Google/Chrome"
+        } else {
+            "google-chrome"
+        });
+        std::fs::create_dir_all(&chrome).unwrap(); // Chrome is "installed"; Edge is not
+        let manifest = chrome.join("NativeMessagingHosts/ai.bsa.mid.json");
+        let (app, cli) = (dir.path().join("mid-app"), dir.path().join("mid"));
+        std::fs::write(&app, b"").unwrap();
+        let path_in = |file: &Path| {
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(file).unwrap()).unwrap()
+                ["path"]
+                .clone()
+        };
+
+        assert_eq!(
+            register_if_missing(&app, &config, &data).unwrap(),
+            vec!["Google Chrome"]
+        );
+        assert_eq!(path_in(&manifest), app.to_str().unwrap());
+        assert!(
+            register_if_missing(&app, &config, &data)
+                .unwrap()
+                .is_empty(),
+            "already working"
+        );
+
+        // A registration pointing at the CLI is left alone while the CLI exists…
+        std::fs::write(&cli, b"").unwrap();
+        register(&cli, &config, &data).unwrap();
+        assert!(register_if_missing(&app, &config, &data)
+            .unwrap()
+            .is_empty());
+        assert_eq!(path_in(&manifest), cli.to_str().unwrap());
+        // …and replaced once that executable is gone.
+        std::fs::remove_file(&cli).unwrap();
+        assert_eq!(
+            register_if_missing(&app, &config, &data).unwrap(),
+            vec!["Google Chrome"]
+        );
+        assert_eq!(path_in(&manifest), app.to_str().unwrap());
+
+        assert_eq!(unregister(&config), vec!["Google Chrome"]);
+        assert!(!manifest.exists());
+    }
+}

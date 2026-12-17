@@ -41,6 +41,11 @@ pub enum Error {
         report: crate::safety::Report,
     },
 
+    /// The server answered a ranged request with the whole resource (HTTP 200): it does not
+    /// honour byte ranges after all, so the download falls back to a single stream.
+    #[error("server ignored the byte range")]
+    RangeIgnored,
+
     #[error("{0}")]
     Other(String),
 }

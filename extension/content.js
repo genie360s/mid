@@ -1,7 +1,8 @@
 // mid — on-page "Download with mid" button (runs in every page and frame).
 //
-// A small button is shown over a video or audio player while the pointer is on it. Clicking
-// it asks the service worker what media this tab has loaded and sends the choice to mid. All
+// A small button is shown over a video or audio player, or a large picture, while the pointer
+// is on it. For a picture it downloads that picture; for a player it asks the service worker
+// what media this tab has loaded and sends the choice to mid. All
 // UI lives in a shadow root so page styles cannot change it and it cannot change the page.
 (() => {
   if (window.__midButton) return;
@@ -38,6 +39,11 @@
   }
 
   async function choose() {
+    if (player?.tagName === "IMG") {
+      // A picture is its own download: the best version the page loaded for it.
+      const src = player.currentSrc || player.src || "";
+      return /^https?:/i.test(src) ? send(src) : note("This picture is embedded in the page and has no address to download.");
+    }
     const state = (await ask({ type: "mid:list" })) || { items: [], unsupported: false };
     const items = [...state.items];
     // The element's own address counts too when it is a plain file (not a blob: player).
@@ -66,7 +72,9 @@
 
   function show(element) {
     const box = element.getBoundingClientRect();
-    if (box.width < 120 || box.height < 40) return; // too small to be the main player
+    // Too small to be the main player — or, for pictures, an icon or thumbnail.
+    const least = element.tagName === "IMG" ? [200, 200] : [120, 40];
+    if (box.width < least[0] || box.height < least[1]) return;
     clearTimeout(hideTimer);
     if (player !== element) list.replaceChildren();
     player = element;
@@ -81,8 +89,22 @@
   host.addEventListener("mouseenter", () => clearTimeout(hideTimer));
   host.addEventListener("mouseleave", hideSoon);
 
+  // The popup asks the top frame which pictures the page is showing: the large ones, biggest
+  // first. (What is displayed is the reliable source; response headers often carry no size.)
+  if (window === window.top) {
+    chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+      if (message.type !== "mid:images") return;
+      const seen = new Set();
+      respond([...document.images]
+        .map((img) => ({ url: img.currentSrc || img.src, width: img.naturalWidth, height: img.naturalHeight }))
+        .filter((i) => i.width >= 200 && i.height >= 200 && /^https?:/i.test(i.url) && !seen.has(i.url) && seen.add(i.url))
+        .sort((a, b) => b.width * b.height - a.width * a.height)
+        .slice(0, 60));
+    });
+  }
+
   // One pair of listeners for the whole document covers players added later, too.
-  const playerAt = (event) => event.target instanceof Element && event.target.closest("video, audio");
+  const playerAt = (event) => event.target instanceof Element && event.target.closest("video, audio, img");
   document.addEventListener("mouseover", (event) => {
     const element = playerAt(event);
     if (element) show(element);

@@ -399,22 +399,39 @@ fn scan_defender(file: &str) -> Scan {
     }
 }
 
-/// Gatekeeper's verdict on a macOS installer's signature and notarization. Rejection is not a
-/// detection — plenty of honest software is unsigned — so it only withholds the all-clear.
+/// Gatekeeper's verdict on a macOS installer's signature and notarization.
+///
+/// - Accepted: cleared.
+/// - A rejected `.pkg`: withholds the all-clear (installer packages are normally signed).
+/// - A rejected `.dmg`: says nothing. Publishers routinely sign the app *inside* an unsigned
+///   disk image (Mozilla's Firefox image is one), so an unsigned container is not evidence.
 #[cfg(target_os = "macos")]
-fn scan_gatekeeper(name: &str, file: &str) -> Scan {
-    let kind: &[&str] = match extension(name).as_deref() {
-        Some("pkg" | "mpkg") => &["--type", "install"],
-        Some("dmg") => &["--type", "open", "--context", "context:primary-signature"],
+fn scan_gatekeeper(name: &str, file: &Path) -> Scan {
+    let ext = extension(name).unwrap_or_default();
+    let kind: &[&str] = match ext.as_str() {
+        "pkg" | "mpkg" => &["--type", "install"],
+        "dmg" => &["--type", "open", "--context", "context:primary-signature"],
         _ => return Scan::NoAnswer,
     };
+    // The file is still under its working name; assess it through a link that carries the
+    // real extension, since the tool decides what it is looking at from the name.
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let link = file.with_file_name(format!(".mid-check-{}-{unique}.{ext}", std::process::id()));
+    if std::fs::hard_link(file, &link).is_err() {
+        return Scan::NoAnswer;
+    }
     let mut args = vec!["--assess"];
     args.extend_from_slice(kind);
-    args.push(file);
-    match run("/usr/sbin/spctl", &args) {
+    let link_path = link.to_string_lossy().into_owned();
+    args.push(&link_path);
+    let result = run("/usr/sbin/spctl", &args);
+    let _ = std::fs::remove_file(&link);
+    match result {
         Some((0, _)) => Scan::Clean,
         // spctl: 3 = assessment denied; anything else means it could not assess at all.
-        Some((3, _)) => {
+        Some((3, _)) if ext != "dmg" => {
             Scan::Unverified("not signed and notarized by an identified developer".into())
         }
         _ => Scan::NoAnswer,
@@ -442,7 +459,7 @@ fn run_scanners(
     #[cfg(windows)]
     out.push(("Microsoft Defender", scan_defender(&path)));
     #[cfg(target_os = "macos")]
-    out.push(("Gatekeeper", scan_gatekeeper(name, &path)));
+    out.push(("Gatekeeper", scan_gatekeeper(name, file)));
     #[cfg(not(target_os = "macos"))]
     let _ = name;
 

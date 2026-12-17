@@ -310,3 +310,74 @@ async fn a_browser_download_is_taken_over_only_if_mid_can_fetch_the_same_file() 
     );
     host.close().await;
 }
+
+/// A file server that, like many media CDNs and logged-in sites, only serves a request that
+/// looks like it came from the browser session that found the link.
+fn gated_server(body: &'static [u8]) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while reader.read_line(&mut head).is_ok_and(|n| n > 2) {}
+            let head = head.to_ascii_lowercase();
+            let allowed = head.contains("referer: https://site.example/watch")
+                && head.contains("cookie: session=abc123")
+                && head.contains("user-agent: testbrowser/9");
+            let mut stream = stream;
+            let _ = if allowed {
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())
+                    .and_then(|_| stream.write_all(body))
+            } else {
+                stream.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+            };
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capture_is_fetched_the_way_the_browser_would_fetch_it() {
+    let base = gated_server(b"the clip only a logged-in browser may fetch");
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, info) = open(data.path(), out.path());
+    let offer = |name: &str, with_context: bool| {
+        let context = |v: &str| with_context.then(|| v.to_string());
+        HostMessage::Capture(CaptureRequest {
+            url: format!("{base}/{name}"),
+            filename: None,
+            referrer: context("https://site.example/watch"),
+            cookies: context("session=abc123"),
+            user_agent: context("TestBrowser/9"),
+            verify: false,
+            expect_size: None,
+        })
+    };
+
+    // Without the browser's context the server refuses, as it refuses any outsider.
+    send(&info, offer("bare.mp4", false)).await;
+    let refused = wait_for(&host, 1, DownloadStatus::Failed).await;
+    assert!(refused.error.unwrap_or_default().contains("403"));
+
+    // With it, mid gets the file.
+    send(&info, offer("clip.mp4", true)).await;
+    wait_for(&host, 2, DownloadStatus::Completed).await;
+    assert_eq!(
+        std::fs::read(out.path().join("clip.mp4")).unwrap(),
+        b"the clip only a logged-in browser may fetch"
+    );
+
+    // Cookies are credentials: they are used, never written to disk.
+    host.save();
+    let stored = std::fs::read_to_string(mid_core::store::store_path(data.path())).unwrap();
+    assert!(
+        stored.contains("site.example/watch"),
+        "the page address is kept for resuming"
+    );
+    assert!(!stored.contains("abc123"), "cookies must not be persisted");
+    host.close().await;
+}

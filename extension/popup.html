@@ -21,7 +21,9 @@
       #status:empty { display: none; }
       .switch { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #242933; cursor: pointer; }
       .switch span { color: #868d99; margin-left: auto; }
-      #running:empty { display: none; }
+      #running:empty, #pictures:empty, #pictures-title:empty { display: none; }
+      #pictures-title { padding: 8px 12px 2px; color: #868d99; border-top: 1px solid #242933; }
+      #pictures { max-height: 200px; }
       #running { border-top: 1px solid #242933; }
       footer { padding: 8px 12px; border-top: 1px solid #242933; }
       footer button { width: 100%; background: #1a1d23; color: #e7e9ec; border: 1px solid #242933; }
@@ -34,6 +36,8 @@
     </label>
     <ul id="items"></ul>
     <ul id="running"></ul>
+    <div id="pictures-title"></div>
+    <ul id="pictures"></ul>
     <div id="status"></div>
     <footer><button id="page">Download this page's address</button></footer>
     <script src="popup.js"></script>

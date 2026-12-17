@@ -20,6 +20,42 @@ pub struct GrabOptions {
     pub extensions: Vec<String>,
 }
 
+/// File types that are downloads in their own right — what someone pasting a page's address
+/// is after. (Images, scripts and style sheets a page merely uses are not.)
+const DOWNLOAD_EXTENSIONS: &[&str] = &[
+    "iso", "img", "zip", "7z", "rar", "gz", "tgz", "bz2", "xz", "zst", "tar", "exe", "msi", "msix",
+    "dmg", "pkg", "deb", "rpm", "appimage", "apk", "jar", "bin", "torrent", "mp4", "mkv", "webm",
+    "mov", "avi", "mp3", "flac", "wav", "m4a", "pdf", "epub",
+];
+
+/// The files a download page points at: the target of a `<meta http-equiv="refresh">` if it
+/// has one, otherwise every distinct link to a file of a downloadable type.
+pub fn download_targets(html: &str, page_url: &str) -> Vec<String> {
+    // <meta http-equiv="refresh" content="3; url=https://host/file.iso">
+    let lower = html.to_ascii_lowercase();
+    if let Some(at) = lower
+        .find("http-equiv=\"refresh\"")
+        .or_else(|| lower.find("http-equiv=refresh"))
+    {
+        let tag_end = lower[at..].find('>').map_or(lower.len(), |e| at + e);
+        if let Some(url_at) = lower[at..tag_end].find("url=") {
+            // Drop a self-closing slash, then the quotes around the value. A leading `/` is
+            // part of the address.
+            let target = html[at + url_at + 4..tag_end]
+                .trim_end_matches(['/', ' '])
+                .trim_matches(['"', '\'', ' ']);
+            if let Ok(resolved) = Url::parse(page_url).and_then(|base| base.join(target)) {
+                return vec![resolved.to_string()];
+            }
+        }
+    }
+    let opts = GrabOptions {
+        same_host: false,
+        extensions: DOWNLOAD_EXTENSIONS.iter().map(|e| e.to_string()).collect(),
+    };
+    find_downloads(html, page_url, &opts)
+}
+
 /// Extract every absolute `http(s)` URL referenced by `href=`/`src=` attributes in `html`,
 /// resolved against `base_url`, de-duplicated, in first-seen order.
 pub fn extract_urls(html: &str, base_url: &str) -> Vec<String> {

@@ -47,7 +47,8 @@ Requires Rust (stable) and, for the UI and extension tests, Node 20+.
 ## Features
 
 - **Smart detection** — probes a URL and classifies it (file, HLS/DASH stream, web page),
-  resolving the real filename, size, resumability and validator.
+  resolving the real filename, size, resumability and validator. Paste the address of a
+  *download page* and mid downloads the file that page is for (or tells you how many it found).
 - **Segmented downloads** — up to 16 concurrent range requests into one pre-sized file.
 - **Work-stealing** — an idle connection takes half of the largest unfinished segment, so one
   slow link never strands the finish.
@@ -130,12 +131,14 @@ in flight at a handover — or at a reboot — resume by themselves.
 
 ## Browser extension (Chrome, Edge, Chromium, Brave)
 
-1. `mid browser install` (the install script does this).
+1. Nothing to do if you use the desktop app: it registers itself with your browsers every time
+   it starts. Without the app, run `mid browser install` (the install script does this).
 2. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, choose
    **Load unpacked** and select the `extension/` folder.
 3. Browse. When a page loads a video, audio file or an HLS/DASH stream, the toolbar icon shows
-   a count; click it for the list, or hover the player and press **Download with mid**.
-   Right-click → **Download with mid** works on any link.
+   a count; click it for the list — it also lists the large pictures the page is showing. Or
+   hover a player or a large picture and press **Download with mid**. Right-click →
+   **Download with mid** works on any link.
 4. **Smart downloads** (a switch in the popup, on by default): downloads worth a download
    manager — 2 MB or more, archives, installers, disk images, video, audio — move from the
    browser to mid automatically; small files stay in the browser. A download the browser is
@@ -144,8 +147,10 @@ in flight at a handover — or at a reboot — resume by themselves.
    keeps the download.
 
 To notice media the extension has to see the responses of every page you visit, so it asks
-for access to all sites; it looks at headers only and sends nothing anywhere except the
-address you choose to download, to mid on your own machine. A browser download is only
+for access to all sites; it looks at headers only. When you download something it tells mid —
+on your own machine, nowhere else — the address, the page it came from, the browser's identity
+and your cookies for that site, because media and file servers routinely refuse a request
+that does not look like it comes from the browser session that found the file. A browser download is only
 cancelled *after* mid has accepted it, so nothing is lost if mid is not running.
 
 **What it cannot download:** sites that deliver signed, split audio and video chunks —

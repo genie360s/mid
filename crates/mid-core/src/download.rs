@@ -29,6 +29,16 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 /// Default and maximum number of concurrent connections per download.
 pub const DEFAULT_CONNECTIONS: u32 = 8;
 pub const MAX_CONNECTIONS: u32 = 16;
+/// A connection is only opened for at least this much of the file.
+pub const MIN_BYTES_PER_CONNECTION: u64 = 1024 * 1024;
+/// Sent unless the user or the browser extension supplies another. Servers and CDNs routinely
+/// throttle or refuse clients that do not look like a browser; the trailing token still says
+/// who is asking.
+const USER_AGENT: &str = concat!(
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) ",
+    "Chrome/131.0.0.0 Safari/537.36 mid/",
+    env!("CARGO_PKG_VERSION")
+);
 
 /// A progress snapshot handed to the progress callback.
 #[derive(Debug, Clone, Copy)]
@@ -66,22 +76,40 @@ impl Default for DownloadOptions {
     }
 }
 
+/// What the browser knew about a download it handed over.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowserContext {
+    /// The page the download was found on (sent as `Referer`).
+    pub referrer: Option<String>,
+    /// The browser's `User-Agent`.
+    pub user_agent: Option<String>,
+    /// The browser's cookies for the download's site (sent as `Cookie`). Never persisted.
+    pub cookies: Option<String>,
+}
+
+impl BrowserContext {
+    pub fn is_empty(&self) -> bool {
+        self.referrer.is_none() && self.user_agent.is_none() && self.cookies.is_none()
+    }
+}
+
 /// The engine. Clone-cheap (wraps a `reqwest::Client` and an optional shared speed limiter).
 #[derive(Clone)]
 pub struct Downloader {
     client: reqwest::Client,
     limiter: Option<Arc<RateLimiter>>,
+    /// What the client was built from, so a variant for one download can be derived.
+    config: ClientConfig,
 }
 
 impl Downloader {
     /// Build with a default client (generic user-agent, redirects followed).
     pub fn new() -> Result<Self> {
-        let client = client_builder()
-            .user_agent(concat!("mid/", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let client = client_builder().user_agent(USER_AGENT).build()?;
         Ok(Downloader {
             client,
             limiter: None,
+            config: ClientConfig::default(),
         })
     }
 
@@ -90,7 +118,7 @@ impl Downloader {
         let ua = cfg
             .user_agent
             .clone()
-            .unwrap_or_else(|| concat!("mid/", env!("CARGO_PKG_VERSION")).to_string());
+            .unwrap_or_else(|| USER_AGENT.to_string());
         let mut builder = client_builder()
             .user_agent(ua)
             .default_headers(build_headers(cfg)?);
@@ -100,7 +128,26 @@ impl Downloader {
         Ok(Downloader {
             client: builder.build()?,
             limiter: None,
+            config: cfg.clone(),
         })
+    }
+
+    /// The same engine, but every request also carries what a browser would send for this
+    /// download: the page it was found on, the browser's identity, and its cookies for the
+    /// site. Media and file servers often refuse a request without them. Values the browser
+    /// did not supply keep the configured defaults; with none supplied this is just a clone.
+    pub fn for_browser_request(&self, origin: &BrowserContext) -> Result<Self> {
+        if origin.is_empty() {
+            return Ok(self.clone());
+        }
+        let clean = |v: &Option<String>| v.clone().filter(|s| !s.chars().any(char::is_control));
+        let mut cfg = self.config.clone();
+        cfg.referrer = clean(&origin.referrer).or(cfg.referrer);
+        cfg.user_agent = clean(&origin.user_agent).or(cfg.user_agent);
+        cfg.cookies = clean(&origin.cookies).or(cfg.cookies);
+        let mut derived = Downloader::configured(&cfg)?;
+        derived.limiter = self.limiter.clone();
+        Ok(derived)
     }
 
     /// Attach a shared speed limiter (returns self for chaining).
@@ -115,6 +162,39 @@ impl Downloader {
             return crate::ftp::probe(url).await;
         }
         detect::probe(&self.client, url).await
+    }
+
+    /// Probe `url`, and if it turns out to be a web page, look inside it for the file the
+    /// user actually wants. People paste the address of a *download page* (a "thank you, your
+    /// download is starting" page) at least as often as the file's own address. The page
+    /// resolves to a file when it redirects to one (`<meta http-equiv="refresh">`) or links to
+    /// exactly one downloadable file; otherwise this is an error that says what was found.
+    pub async fn resolve(&self, url: &str) -> Result<ResourceInfo> {
+        let info = self.probe(url).await?;
+        if info.kind != detect::ResourceKind::Webpage {
+            return Ok(info);
+        }
+        let resp = self
+            .client
+            .get(&info.final_url)
+            .send()
+            .await?
+            .error_for_status()?;
+        let html = crate::media::text_capped(resp, MAX_PAGE_BYTES).await?;
+        let candidates = crate::spider::download_targets(&html, &info.final_url);
+        match candidates.as_slice() {
+            [only] => {
+                tracing::info!(target: "mid_core::download", page = %info.final_url, file = %only, "web page resolved to its download");
+                self.probe(only).await
+            }
+            [] => Err(Error::other(
+                "this address is a web page, not a file, and it links to no downloadable file",
+            )),
+            many => Err(Error::other(format!(
+                "this address is a web page linking to {} downloadable files; pick one (Grabber, or `mid spider`)",
+                many.len()
+            ))),
+        }
     }
 
     /// Spider a web page: fetch its HTML and return the downloadable links it references,
@@ -213,7 +293,15 @@ impl Downloader {
             )));
         }
 
-        let connections = opts.connections.clamp(1, MAX_CONNECTIONS);
+        // Small files get few connections: eight requests for a 100 KB file buy nothing and
+        // get the client rate-limited (real servers answer that with 429).
+        let worthwhile = info
+            .size
+            .map_or(1, |s| (s / MIN_BYTES_PER_CONNECTION).max(1));
+        let connections = opts
+            .connections
+            .clamp(1, MAX_CONNECTIONS)
+            .min(worthwhile as u32);
         // One connection still takes the segmented path: it is the one that can resume.
         let segmented = info.resumable && matches!(info.size, Some(s) if s > 0);
 
@@ -243,16 +331,27 @@ impl Downloader {
             .await?;
         } else if segmented {
             let size = info.size.unwrap();
-            self.download_segmented(
-                info,
-                size,
-                connections,
-                &part,
-                &state_path,
-                progress,
-                control,
-            )
-            .await?;
+            let outcome = self
+                .download_segmented(
+                    info,
+                    size,
+                    connections,
+                    &part,
+                    &state_path,
+                    progress.clone(),
+                    control.clone(),
+                )
+                .await;
+            match outcome {
+                // Some servers accept a range when probed and then answer the real request
+                // with the whole file. Take it that way: one plain stream from the start.
+                Err(Error::RangeIgnored) => {
+                    tracing::warn!(target: "mid_core::download", "server ignored byte ranges; falling back to a single stream");
+                    let _ = tokio::fs::remove_file(&state_path).await;
+                    self.download_single(info, &part, progress, control).await?;
+                }
+                other => other?,
+            }
         } else {
             // This path rewrites the `.part` from byte 0, so any earlier segmented progress
             // recorded in the sidecar no longer describes it.
@@ -420,7 +519,12 @@ impl Downloader {
         control: Option<Arc<Control>>,
     ) -> Result<()> {
         let mut file = tokio::fs::File::create(part).await?;
-        let resp = self.client.get(&info.final_url).send().await?;
+        let resp = self
+            .client
+            .get(&info.final_url)
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await?;
         if !resp.status().is_success() {
             return Err(Error::Status(resp.status().as_u16()));
         }
@@ -614,10 +718,19 @@ async fn download_slot(
             Ok(()) => return Ok(()),
             Err(e) => {
                 let cancelled = control.is_some_and(|c| c.is_cancelled());
-                if cancelled || !matches!(e, Error::Http(_)) || attempt == SEGMENT_RETRIES {
+                // Worth another try: a dropped/stalled connection, or the server asking us to
+                // slow down (429) or stumbling (5xx).
+                let transient = matches!(e, Error::Http(_) | Error::Status(429 | 500..=599));
+                if cancelled || !transient || attempt == SEGMENT_RETRIES {
                     return Err(e);
                 }
-                let backoff = Duration::from_millis((200u64 << attempt).min(2000));
+                // Being told to slow down deserves a real pause, not a quick reconnect.
+                let base = if matches!(e, Error::Status(_)) {
+                    1000
+                } else {
+                    200
+                };
+                let backoff = Duration::from_millis((base << attempt).min(8000));
                 tracing::warn!(
                     target: "mid_core::download",
                     segment = slot.index,
@@ -659,9 +772,17 @@ async fn stream_slot(
     let resp = client
         .get(url)
         .header(reqwest::header::RANGE, range)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity") // ranges of raw bytes; see detect::probe
         .send()
         .await?;
     if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        let code = resp.status().as_u16();
+        if matches!(code, 429 | 500..=599) {
+            return Err(Error::Status(code)); // transient: retried with backoff by the caller
+        }
+        if code == 200 {
+            return Err(Error::RangeIgnored);
+        }
         tracing::warn!(target: "mid_core::download", segment = slot.index, status = resp.status().as_u16(), "segment: expected 206");
         return Err(Error::other(format!(
             "segment {}: expected 206, got {}",

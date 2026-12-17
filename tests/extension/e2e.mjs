@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const repo = resolve(import.meta.dirname, "../..");
-const EXTENSION_ID = readFileSync(join(repo, "crates/mid-cli/src/setup.rs"), "utf8").match(/EXTENSION_ID: &str = "([a-p]{32})"/)[1];
+const EXTENSION_ID = readFileSync(join(repo, "crates/mid-core/src/browser.rs"), "utf8").match(/EXTENSION_ID: &str = "([a-p]{32})"/)[1];
 const exe = process.platform === "win32" ? ".exe" : "";
 const builtMid = process.env.MID_BIN || join(repo, `target/debug/mid${exe}`);
 
@@ -55,6 +55,10 @@ const work = mkdtempSync(join(tmpdir(), "mid-e2e-"));
 // from the temp directory, as an installed `mid` would run from outside those folders.
 const MID = join(work, `mid${exe}`);
 copyFileSync(builtMid, MID);
+// The executable browsers launch as the native-messaging host. By default the CLI; set
+// HOST_BIN to the desktop app's binary to prove the app itself works as the host.
+const HOST = process.env.HOST_BIN ? join(work, `host${exe}`) : MID;
+if (process.env.HOST_BIN) copyFileSync(process.env.HOST_BIN, HOST);
 const [profile, data, out] = ["profile", "data", "downloads"].map((d) => join(work, d));
 const env = { ...process.env, MID_DATA_DIR: data };
 const mid = (...args) => execFileSync(MID, args, { env, encoding: "utf8" });
@@ -141,7 +145,7 @@ try {
   //    `mid browser install` does for the user's real profiles).
   mkdirSync(join(profile, "NativeMessagingHosts"), { recursive: true });
   writeFileSync(join(profile, "NativeMessagingHosts/ai.bsa.mid.json"), JSON.stringify({
-    name: "ai.bsa.mid", description: "mid", path: MID, type: "stdio", allowed_origins: [`chrome-extension://${EXTENSION_ID}/`],
+    name: "ai.bsa.mid", description: "mid", path: HOST, type: "stdio", allowed_origins: [`chrome-extension://${EXTENSION_ID}/`],
   }));
 
   // Browser downloads go to a folder of ours through ordinary profile preferences, so they

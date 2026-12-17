@@ -158,14 +158,22 @@ function rowHtml(e) {
       <i data-lucide="${CAT_ICON[e.category] || "file"}" class="w-4 h-4 shrink-0 text-mid-muted"></i>
       <div class="min-w-0">
         <div class="truncate text-sm" title="${esc(e.filename)}">${esc(e.filename)}</div>
-        <div class="truncate text-[11px] text-mid-faint select-text" title="${esc(e.url)}">${esc(e.url)}</div>
+        ${e.status === "quarantined"
+          ? `<div class="truncate text-[11px] text-mid-warn select-text" title="${esc(note)}">Held: ${esc(note)}</div>`
+          : `<div class="truncate text-[11px] text-mid-faint select-text" title="${esc(e.url)}">${esc(e.url)}</div>`}
       </div>
     </div>
     <div class="text-right text-xs text-mid-muted">${humanBytes(e.size)}</div>
     <div class="text-xs ${cls}">${label}${note ? ` <span class="text-mid-faint" title="${esc(note)}">!</span>` : ""}</div>
     <div class="text-right text-xs text-mid-muted tabular-nums">${humanEta(etaOf(e))}</div>
     <div class="text-right text-xs text-mid-muted tabular-nums">${e.status === "downloading" ? humanSpeed(e.speed) : ""}</div>
-    <div class="flex items-center gap-2">${barHtml(e)}<span class="w-9 text-right text-[11px] text-mid-faint tabular-nums">${pctText}</span></div>
+    ${e.status === "quarantined"
+      // A held file is waiting for a decision: offer it right in the list.
+      ? `<div class="flex items-center justify-end gap-1.5">
+           <button data-keep="${e.id}" class="rounded-md border border-mid-warn/50 px-2 py-1 text-[11px] text-mid-warn hover:bg-mid-warn/10" title="Release this file to its real name">Keep</button>
+           <button data-discard="${e.id}" class="rounded-md border border-mid-border px-2 py-1 text-[11px] text-mid-danger hover:bg-mid-danger/10" title="Delete the held file">Delete</button>
+         </div>`
+      : `<div class="flex items-center gap-2">${barHtml(e)}<span class="w-9 text-right text-[11px] text-mid-faint tabular-nums">${pctText}</span></div>`}
   </li>`;
 }
 function renderRows() {
@@ -177,6 +185,9 @@ function renderRows() {
     li.addEventListener("click", () => { selectedId = id; renderAll(); });
     li.addEventListener("dblclick", () => openDetail(id));
   });
+  // Row buttons act on their own row and must not also select/open it.
+  $$("#downloads [data-keep]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); keepFile(Number(b.dataset.keep), b); }));
+  $$("#downloads [data-discard]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); confirmDelete(Number(b.dataset.discard)); }));
 }
 function renderHeader() {
   const it = [...LIBRARY, ...CATEGORIES.map((c) => ({ ...c, icon: CAT_ICON[c.key] || "file" }))].find((x) => x.key === view) || LIBRARY[0];
@@ -260,6 +271,24 @@ const act = {
   logs: () => openLogs(),
   options: () => openOptions(),
 };
+
+/**
+ * Accept a quarantined download. A file a scanner identified as malware takes a second,
+ * explicit click on the same button. Returns true once the release was requested.
+ */
+function keepFile(id, button) {
+  const e = entries.get(id);
+  if (!e || e.status !== "quarantined") return false;
+  const malicious = e.safety?.verdict === "malicious";
+  if (malicious && !button.dataset.armed) {
+    button.dataset.armed = "1";
+    button.textContent = "Keep detected malware?";
+    return false;
+  }
+  if (!inTauri) { e.status = "completed"; renderAll(); return true; } // browser preview
+  call("accept", { id, force: malicious }).then((p) => p && (toast(`Released ${p}`), logLine(`accept #${id} → ${p}`)));
+  return true;
+}
 
 function confirmDelete(id) {
   const e = entries.get(id);
@@ -412,7 +441,6 @@ function openDetail(id) {
       `<span class="text-mid-faint">${k}</span><span class="truncate select-text" title="${esc(v)}">${esc(v)}</span>`).join("");
     $("#d-bar", root).innerHTML = barHtml(e);
     const held = e.status === "quarantined";
-    const malicious = held && e.safety?.verdict === "malicious";
     $("#d-held", root).classList.toggle("hidden", !held);
     $("#d-held-why", root).textContent = held ? (e.safety?.reasons || []).join(" · ") : "";
     $('[data-d="accept"]', root).classList.toggle("hidden", !held);
@@ -420,10 +448,7 @@ function openDetail(id) {
       const a = b.dataset.d;
       if (a === "delete") { confirmDelete(id); closeModal(); return; }
       if (a === "accept") {
-        // Releasing detected malware takes a second, explicit click.
-        if (malicious && !b.dataset.armed) { b.dataset.armed = "1"; b.lastChild.textContent = " Keep detected malware?"; return; }
-        call("accept", { id, force: malicious }).then((p) => p && (toast(`Released ${p}`), logLine(`accept #${id} → ${p}`)));
-        closeModal();
+        if (keepFile(id, b)) closeModal();
         return;
       }
       act[a]();

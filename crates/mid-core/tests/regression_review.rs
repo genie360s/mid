@@ -236,3 +236,101 @@ async fn sidecar_is_kept_until_the_scan_has_finished() {
         "cleaned up after delivery"
     );
 }
+
+/// Pasting a download *page* downloads the file the page is for, not the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_page_resolves_to_the_file_it_offers() {
+    let file = make_body(60_000);
+    let served = file.clone();
+    let page = |html: &str| Route {
+        content_type: "text/html; charset=utf-8".into(),
+        supports_range: false,
+        etag: None,
+        ..route(html.as_bytes().to_vec(), None)
+    };
+    let server = start(move |path| match path {
+        "/files/pack.zip" | "/files/other.7z" => Some(route(served.clone(), None)),
+        // Like a "thank you for downloading" page: site furniture plus one real file.
+        "/download/thank-you" => Some(page(
+            r#"<html><link href="/style.css"><img src="/logo.png"><a href="/about">About</a>
+               <a href="/files/pack.zip">download now</a></html>"#,
+        )),
+        "/download/redirecting" => Some(page(
+            r#"<html><meta http-equiv="refresh" content="2; url=/files/pack.zip"><a href="/files/other.7z">x</a></html>"#,
+        )),
+        "/download/all" => Some(page(
+            r#"<a href="/files/pack.zip">a</a> <a href="/files/other.7z">b</a>"#,
+        )),
+        "/about" => Some(page("<html>nothing to download here</html>")),
+        _ => None,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = Manager::new(Downloader::new().unwrap(), 4);
+    let add = |path: &str| mgr.add(format!("{}{path}", server.base_url()), opts(dir.path()));
+
+    for (path, name) in [
+        ("/download/thank-you", "pack.zip"),
+        ("/download/redirecting", "pack (1).zip"),
+    ] {
+        let done = wait_for(&mgr, add(path), DownloadStatus::Completed).await;
+        assert_eq!(done.filename, name, "{path}");
+        assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), file);
+    }
+    // Ambiguous or empty pages fail with a message that says what was found — never by
+    // saving the HTML as if it were the download.
+    for (path, why) in [
+        ("/download/all", "2 downloadable files"),
+        ("/about", "no downloadable file"),
+    ] {
+        let failed = wait_for(&mgr, add(path), DownloadStatus::Failed).await;
+        assert!(
+            failed.error.as_deref().unwrap_or("").contains(why),
+            "{path}: {:?}",
+            failed.error
+        );
+    }
+    assert!(!dir.path().join("thank-you").exists() && !dir.path().join("about").exists());
+}
+
+/// A server that says it supports ranges when probed (`bytes=0-0` → 206) but answers real
+/// ranged requests with the whole file (200) — seen on a large social network's media
+/// servers. The download must still complete, byte-exact, as one stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_ignores_ranges_after_all_still_downloads() {
+    use std::io::{BufRead, BufReader, Write};
+    let body: &'static [u8] = Box::leak(make_body(3 * 1024 * 1024).into_boxed_slice());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                while reader.read_line(&mut head).is_ok_and(|n| n > 2) {}
+                let mut stream = stream;
+                let probe = head.to_ascii_lowercase().contains("range: bytes=0-0");
+                let _ = if probe {
+                    write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/{}\r\nContent-Length: 1\r\nConnection: close\r\n\r\n", body.len())
+                        .and_then(|_| stream.write_all(&body[..1]))
+                } else {
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .and_then(|_| stream.write_all(body))
+                };
+            });
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = Downloader::new()
+        .unwrap()
+        .download(&format!("http://{addr}/clip.mp4"), &opts(dir.path()), None)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), body);
+    assert!(
+        !dir.path().join("clip.mp4.mid").exists() && !dir.path().join("clip.mp4.part").exists()
+    );
+}

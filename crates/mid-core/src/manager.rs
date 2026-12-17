@@ -10,7 +10,7 @@
 use crate::category::{category_of, Category};
 use crate::control::Control;
 use crate::detect::{self, MediaKindSer, ResourceKind};
-use crate::download::{DownloadOptions, Downloader, Progress};
+use crate::download::{BrowserContext, DownloadOptions, Downloader, Progress};
 use crate::error::{Error, Result};
 use crate::safety;
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,12 @@ pub struct DownloadEntry {
     /// Result of the post-download safety screen, once it has run.
     #[serde(default)]
     pub safety: Option<safety::Report>,
+    /// The page the download was found on and the browser's identity, when a browser handed
+    /// it over; sent with every request for it (many servers require them).
+    #[serde(default)]
+    pub referrer: Option<String>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
     /// True once this entry has claimed its own file name on disk (see `Inner::pin_free_name`).
     /// Until then `filename` is only a guess and no file under that name belongs to the entry.
     #[serde(default)]
@@ -108,6 +114,10 @@ struct Inner {
     /// Downloads removed with `delete_files` while their worker was still running: the worker
     /// deletes these artifacts again on exit, after its final sidecar save.
     purge: Mutex<HashMap<DownloadId, PathBuf>>,
+    /// Browser cookies for downloads handed over by a browser. Memory only: they are
+    /// credentials, so they are never written to the store (a download resumed after a
+    /// restart goes without them).
+    cookies: Mutex<HashMap<DownloadId, String>>,
     next_id: AtomicU64,
     events: broadcast::Sender<ManagerEvent>,
     sem: Arc<Semaphore>,
@@ -212,6 +222,7 @@ impl Manager {
                 order: Mutex::new(Vec::new()),
                 controls: Mutex::new(HashMap::new()),
                 purge: Mutex::new(HashMap::new()),
+                cookies: Mutex::new(HashMap::new()),
                 next_id: AtomicU64::new(1),
                 events: tx,
                 sem: Arc::new(Semaphore::new(max_concurrent.max(1))),
@@ -239,6 +250,17 @@ impl Manager {
 
     /// Add a download and begin it (subject to the concurrency limit). Returns its id.
     pub fn add(&self, url: impl Into<String>, opts: DownloadOptions) -> DownloadId {
+        self.add_from_browser(url, opts, BrowserContext::default())
+    }
+
+    /// [`add`](Self::add) for a download a browser handed over, with what the browser would
+    /// send for it (page address, identity, cookies).
+    pub fn add_from_browser(
+        &self,
+        url: impl Into<String>,
+        opts: DownloadOptions,
+        origin: BrowserContext,
+    ) -> DownloadId {
         let url = url.into();
         let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
         let filename = opts
@@ -265,8 +287,13 @@ impl Manager {
             added_at: now_secs(),
             finished_at: None,
             safety: None,
+            referrer: origin.referrer,
+            user_agent: origin.user_agent,
             named: false,
         };
+        if let Some(cookies) = origin.cookies {
+            self.inner.cookies.lock().unwrap().insert(id, cookies);
+        }
         {
             let mut map = self.inner.entries.lock().unwrap();
             map.insert(id, entry.clone());
@@ -401,6 +428,7 @@ impl Manager {
         };
         let entry = self.inner.entries.lock().unwrap().remove(&id);
         self.inner.order.lock().unwrap().retain(|x| *x != id);
+        self.inner.cookies.lock().unwrap().remove(&id);
         let Some(e) = entry else { return false };
         // Files exist for this entry only once it has claimed its name; before that the
         // provisional name may be another download's, or a file the user already had.
@@ -483,6 +511,26 @@ impl Manager {
         let inner = self.inner.clone();
         self.inner.runtime.spawn(async move {
             opts.safety = inner.safety.lock().unwrap().clone();
+            // Requests for this download carry what its browser would send.
+            let origin = {
+                let entries = inner.entries.lock().unwrap();
+                let entry = entries.get(&id);
+                BrowserContext {
+                    referrer: entry.and_then(|e| e.referrer.clone()),
+                    user_agent: entry.and_then(|e| e.user_agent.clone()),
+                    cookies: inner.cookies.lock().unwrap().get(&id).cloned(),
+                }
+            };
+            let downloader = match downloader.for_browser_request(&origin) {
+                Ok(d) => d,
+                Err(e) => {
+                    inner.update(id, |en| {
+                        en.status = DownloadStatus::Failed;
+                        en.error = Some(e.to_string());
+                    });
+                    return;
+                }
+            };
             // Wait for a concurrency slot (stays Queued until acquired).
             let _permit = match inner.sem.clone().acquire_owned().await {
                 Ok(p) => p,
@@ -546,7 +594,7 @@ impl Manager {
                 });
                 // Raced against cancel: a server that never answers must not pin the slot.
                 let probed = tokio::select! {
-                    r = downloader.probe(&url) => r,
+                    r = downloader.resolve(&url) => r,
                     _ = control.cancelled() => Err(Error::Cancelled),
                 };
                 let info = match probed {
@@ -748,6 +796,8 @@ mod tests {
             added_at: 0,
             finished_at: None,
             safety: None,
+            referrer: None,
+            user_agent: None,
             named: false,
         }
     }

@@ -1,5 +1,4 @@
-//! Commands that talk to the running host (desktop app or `mid daemon`) over loopback IPC,
-//! plus the native-messaging bridge browsers launch.
+//! Commands that talk to the running host (desktop app or `mid daemon`) over loopback IPC.
 
 use anyhow::{anyhow, Result};
 use mid_core::ipc::{self, IpcInfo};
@@ -44,25 +43,12 @@ fn print_downloads(downloads: &[DownloadEntry]) {
         };
         let status = format!("{:?}", e.status).to_lowercase();
         println!("{:>4}  {:<12} {:>6}  {}", e.id, status, pct, e.filename);
-        for reason in e.safety.iter().flat_map(|r| &r.reasons) {
+        for reason in e
+            .error
+            .iter()
+            .chain(e.safety.iter().flat_map(|r| &r.reasons))
+        {
             println!("{:>4}  {:<12} {:>6}    ! {reason}", "", "", "");
         }
     }
-}
-
-/// The native-messaging host: read framed messages from the browser on stdin, forward each to
-/// the running host, and write the reply to stdout. Blocking — a short-lived process the
-/// browser launches per message.
-pub fn nmh() -> Result<()> {
-    let info = ipc::read_info(&ipc::ipc_path(&crate::data_dir())).ok();
-    let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
-    mid_core::nmh::serve(stdin.lock(), stdout.lock(), |msg| match (&info, msg) {
-        // Only what a browser legitimately needs crosses this bridge.
-        (Some(i), msg @ (HostMessage::Capture(_) | HostMessage::Ping)) => {
-            ipc::send(i, &msg).unwrap_or_else(|_| HostReply::error("mid is not running"))
-        }
-        (None, _) => HostReply::error("mid is not running"),
-        (Some(_), _) => HostReply::error("not available to browser extensions"),
-    })?;
-    Ok(())
 }

@@ -29,6 +29,7 @@
 //! # Ok(()) }
 //! ```
 
+pub mod browser;
 pub mod category;
 pub mod checksum;
 pub mod config;

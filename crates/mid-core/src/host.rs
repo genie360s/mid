@@ -7,7 +7,7 @@
 //! yields. Downloads that were in flight when a host closed are resumed by the next one.
 
 use crate::detect::sanitize_filename;
-use crate::download::{DownloadOptions, Downloader};
+use crate::download::{BrowserContext, DownloadOptions, Downloader};
 use crate::error::Result;
 use crate::ipc::{self, IpcInfo};
 use crate::manager::{DownloadId, DownloadStatus, Manager, ManagerEvent};
@@ -158,6 +158,18 @@ impl Host {
         connections: Option<u32>,
         filename: Option<String>,
     ) -> DownloadId {
+        self.add_from_browser(url, dir, connections, filename, BrowserContext::default())
+    }
+
+    /// [`add`](Self::add) for a download a browser handed over.
+    pub fn add_from_browser(
+        &self,
+        url: String,
+        dir: Option<PathBuf>,
+        connections: Option<u32>,
+        filename: Option<String>,
+        origin: BrowserContext,
+    ) -> DownloadId {
         let opts = DownloadOptions {
             connections: connections
                 .unwrap_or_else(|| self.settings.lock().unwrap().default_connections)
@@ -167,7 +179,7 @@ impl Host {
             overwrite: true,
             ..Default::default() // the manager applies its safety policy
         };
-        let id = self.manager.add(url, opts);
+        let id = self.manager.add_from_browser(url, opts, origin);
         self.save();
         id
     }
@@ -193,23 +205,36 @@ impl Host {
         if !matches!(scheme.as_deref(), Some("http" | "https" | "ftp")) {
             return HostReply::error("only http, https and ftp URLs can be downloaded");
         }
+        let origin = BrowserContext {
+            referrer: req.referrer.clone(),
+            user_agent: req.user_agent.clone(),
+            cookies: req.cookies.clone(),
+        };
         if req.verify {
-            if let Err(why) = self.can_fetch_like_the_browser(&req) {
+            if let Err(why) = self.can_fetch_like_the_browser(&req, &origin) {
                 return HostReply::error(format!("{why}; left to the browser"));
             }
         }
         let filename = req.filename.as_deref().map(sanitize_filename);
         tracing::info!(target: "mid_core::host", url = %req.url, "captured download");
-        let id = self.add(req.url, None, None, filename);
+        let id = self.add_from_browser(req.url, None, None, filename, origin);
         HostReply::ok(format!("queued #{id}"))
     }
 
     /// The browser already has this download and offers to hand it over. Only accept if mid,
-    /// with its own connection (no browser cookies), reaches the same file: the probe must
+    /// sending what the browser sends (page address, identity, cookies), reaches the same file: the probe must
     /// succeed, must not land on a web page (a login or error page), and must agree on the
     /// size when both sides know it. Blocks on the network: IPC threads only, never async code.
-    fn can_fetch_like_the_browser(&self, req: &CaptureRequest) -> std::result::Result<(), String> {
-        let downloader = self.manager.downloader().clone();
+    fn can_fetch_like_the_browser(
+        &self,
+        req: &CaptureRequest,
+        origin: &BrowserContext,
+    ) -> std::result::Result<(), String> {
+        let downloader = self
+            .manager
+            .downloader()
+            .for_browser_request(origin)
+            .map_err(|e| e.to_string())?;
         let url = req.url.clone();
         let probed = self.runtime.block_on(async move {
             tokio::time::timeout(std::time::Duration::from_secs(10), downloader.probe(&url)).await

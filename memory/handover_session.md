@@ -36,7 +36,26 @@ pages." True — the extension had no detection, only a context menu and interce
 - Test note: a fresh Edge profile on this Mac stalls ~30 s the first time it draws text in a
   font. That looked like the on-page button freezing the page; it is not (measured with the
   content script disabled). `e2e.mjs` gives page calls a long timeout for it.
-- NOT done: reading cookies for logged-in downloads; verifying Authenticode signatures.
+- **Real-world failures reported by the user (installed app v0.1.0) and their causes:**
+  1. "Download with mid does nothing": only the desktop app was installed and nothing had
+     registered a native-messaging host. `mid_core::browser` now holds registration + the
+     bridge; the app registers itself on every start (`register_if_missing`) and *is* the host
+     when a browser launches it (`launched_by_browser`). The CLI uses the same module.
+  2. Pasted Ubuntu link failed three times: it was the "thank-you" *page*. Two faults —
+     ranges were requested on a brotli-compressed response (now `Accept-Encoding: identity`
+     on probe and transfers), and a web page was treated as the download (now
+     `Downloader::resolve`: follow a meta refresh or the single downloadable link, else a clear
+     error with the count). Verified live: resolves to the 6 GiB ISO and downloads.
+  3. No way to accept a quarantined file from the list: Keep / Delete buttons on the row.
+- **Real-site sweeps** (real mid binary; real Chrome + extension + daemon): fixed in response —
+  connections now scale with size (`MIN_BYTES_PER_CONNECTION`; 8 connections on a 100 KB file
+  got a 429), 429/5xx on a segment is retried with backoff, an unsigned `.dmg` container is no
+  longer "suspicious" (Firefox's official image is unsigned; the app inside is signed), a
+  browser-like default User-Agent, and **browser context passthrough**: a capture carries the
+  page address, the browser's User-Agent and its cookies for the site
+  (`BrowserContext`, `Downloader::for_browser_request`; cookies are memory-only, never stored).
+  Pictures are listed from the page's DOM (`mid:images`), not from response headers.
+- NOT done: verifying Authenticode signatures; muxing separate audio/video tracks.
 - Releases: `v0.1.0` was tagged before these reports and its draft is left unpublished;
   `v0.1.1` is the first published release.
 

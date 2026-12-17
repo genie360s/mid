@@ -159,6 +159,8 @@ mod tests {
             added_at: 1,
             finished_at: None,
             safety: None,
+            referrer: None,
+            user_agent: None,
             named: false,
         }
     }

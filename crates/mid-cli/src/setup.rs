@@ -5,70 +5,12 @@
 //! [`install_service`] and their `uninstall_*` twins touch the machine.
 
 use anyhow::{bail, Context, Result};
+use mid_core::browser;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Native-messaging host name; must match `HOST` in `extension/background.js`.
-pub const HOST_NAME: &str = "ai.bsa.mid";
-/// ID of the extension in `extension/`, fixed by the `key` in its manifest (checked by
-/// `tests/extension/unit.test.mjs`). Store-published builds get their own IDs; add them
-/// to [`host_manifest`] when they exist.
-pub const EXTENSION_ID: &str = "dfkmcdjbegohbdlnanbcppohdhhcmmpe";
 /// launchd label / systemd unit / Windows Run-key value for the background daemon.
 const SERVICE: &str = "ai.bsa.mid";
-
-/// A Chromium-family browser and where it looks for native-messaging hosts: a directory under
-/// the per-user config root on macOS and Linux, a registry key on Windows.
-struct Browser {
-    name: &'static str,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    mac: &'static str,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    linux: &'static str,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    windows: &'static str,
-}
-
-const BROWSERS: &[Browser] = &[
-    Browser {
-        name: "Google Chrome",
-        mac: "Google/Chrome",
-        linux: "google-chrome",
-        windows: r"Software\Google\Chrome",
-    },
-    Browser {
-        name: "Microsoft Edge",
-        mac: "Microsoft Edge",
-        linux: "microsoft-edge",
-        windows: r"Software\Microsoft\Edge",
-    },
-    Browser {
-        name: "Chromium",
-        mac: "Chromium",
-        linux: "chromium",
-        windows: r"Software\Chromium",
-    },
-    Browser {
-        name: "Brave",
-        mac: "BraveSoftware/Brave-Browser",
-        linux: "BraveSoftware/Brave-Browser",
-        windows: r"Software\BraveSoftware\Brave-Browser",
-    },
-];
-
-/// The host manifest browsers read. `path` points straight at the `mid` binary: browsers
-/// launch it with the calling extension's origin as the first argument, which `mid` recognises
-/// (see `main`), so no wrapper script is needed on any OS.
-pub fn host_manifest(exe: &Path) -> String {
-    let manifest = serde_json::json!({
-        "name": HOST_NAME,
-        "description": "mid download manager",
-        "path": exe,
-        "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
-    });
-    format!("{manifest:#}\n")
-}
 
 fn exe() -> Result<PathBuf> {
     std::env::current_exe().context("cannot locate the mid executable")
@@ -90,36 +32,10 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-// ---- browser integration ----
+// ---- browser integration (the logic lives in mid_core::browser, shared with the app) ----
 
-/// Each installed browser's `NativeMessagingHosts/ai.bsa.mid.json` path (macOS, Linux).
-#[cfg(not(windows))]
-fn host_manifest_paths() -> Vec<(&'static str, PathBuf)> {
-    let Some(root) = dirs::config_dir() else {
-        return Vec::new();
-    };
-    BROWSERS
-        .iter()
-        .map(|b| {
-            (
-                b.name,
-                root.join(if cfg!(target_os = "macos") {
-                    b.mac
-                } else {
-                    b.linux
-                }),
-            )
-        })
-        .filter(|(_, profile)| profile.is_dir()) // only browsers that are actually installed
-        .map(|(name, profile)| {
-            (
-                name,
-                profile
-                    .join("NativeMessagingHosts")
-                    .join(format!("{HOST_NAME}.json")),
-            )
-        })
-        .collect()
+fn config_dir() -> Result<PathBuf> {
+    dirs::config_dir().context("no per-user config directory")
 }
 
 /// Register `mid` as the native-messaging host for every installed Chromium-family browser.
@@ -140,64 +56,29 @@ pub fn install_browser() -> Result<()> {
             );
         }
     }
-    let manifest = host_manifest(&exe);
-    #[cfg(not(windows))]
-    {
-        let targets = host_manifest_paths();
-        if targets.is_empty() {
-            bail!("no supported browser found (Chrome, Edge, Chromium or Brave)");
-        }
-        for (name, path) in targets {
-            std::fs::create_dir_all(path.parent().expect("manifest path has a parent"))?;
-            std::fs::write(&path, &manifest)?;
-            println!("registered with {name}: {}", path.display());
-        }
+    let browsers = browser::register(&exe, &config_dir()?, &crate::data_dir())?;
+    if browsers.is_empty() {
+        bail!("no supported browser found (Chrome, Edge, Chromium or Brave)");
     }
-    #[cfg(windows)]
-    {
-        // Windows browsers find the manifest through a per-user registry key.
-        let path = crate::data_dir()
-            .join("mid")
-            .join(format!("{HOST_NAME}.json"));
-        std::fs::create_dir_all(path.parent().expect("manifest path has a parent"))?;
-        std::fs::write(&path, &manifest)?;
-        for b in BROWSERS {
-            let key = format!(r"HKCU\{}\NativeMessagingHosts\{HOST_NAME}", b.windows);
-            run(
-                "reg",
-                &[
-                    "add",
-                    &key,
-                    "/ve",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &path.to_string_lossy(),
-                    "/f",
-                ],
-            )?;
-            println!("registered with {}", b.name);
-        }
-    }
-    println!("extension id: {EXTENSION_ID} (load the unpacked `extension/` folder)");
+    println!("registered with {}", browsers.join(", "));
+    println!(
+        "extension id: {} (load the unpacked `extension/` folder)",
+        browser::EXTENSION_ID
+    );
     Ok(())
 }
 
 /// Undo [`install_browser`].
 pub fn uninstall_browser() -> Result<()> {
-    #[cfg(not(windows))]
-    for (name, path) in host_manifest_paths() {
-        if std::fs::remove_file(&path).is_ok() {
-            println!("unregistered from {name}");
+    let browsers = browser::unregister(&config_dir()?);
+    println!(
+        "unregistered from {}",
+        if browsers.is_empty() {
+            "no browser".into()
+        } else {
+            browsers.join(", ")
         }
-    }
-    #[cfg(windows)]
-    for b in BROWSERS {
-        let key = format!(r"HKCU\{}\NativeMessagingHosts\{HOST_NAME}", b.windows);
-        if run("reg", &["delete", &key, "/f"]).is_ok() {
-            println!("unregistered from {}", b.name);
-        }
-    }
+    );
     Ok(())
 }
 
@@ -361,23 +242,6 @@ fn systemd_path() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn host_manifest_is_what_browsers_expect() {
-        let m: serde_json::Value =
-            serde_json::from_str(&host_manifest(Path::new("/opt/mid/bin/mid"))).unwrap();
-        assert_eq!(m["name"], HOST_NAME);
-        assert_eq!(m["type"], "stdio");
-        assert_eq!(m["path"], "/opt/mid/bin/mid");
-        assert_eq!(
-            m["allowed_origins"][0],
-            "chrome-extension://dfkmcdjbegohbdlnanbcppohdhhcmmpe/"
-        );
-        // Chrome extension ids are 32 characters in a–p.
-        assert!(
-            EXTENSION_ID.len() == 32 && EXTENSION_ID.bytes().all(|b| (b'a'..=b'p').contains(&b))
-        );
-    }
 
     #[test]
     fn service_definitions_run_the_daemon() {

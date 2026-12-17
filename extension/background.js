@@ -10,14 +10,31 @@ const HOST = "ai.bsa.mid";
 // (a `blob:` or `data:` URL only exists inside the page that made it).
 const FETCHABLE = /^(https?|ftp):\/\//i;
 
-/** Offer `payload.url` to mid. Resolves `{ ok: true }` or `{ ok: false, error }`; never rejects. */
-function sendToMid(payload) {
+/** The browser's cookies for `url` as a `Cookie` header value ("" when there are none). */
+async function cookiesFor(url) {
+  try {
+    const cookies = await chrome.cookies.getAll({ url });
+    return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Offer `payload.url` to mid. Resolves `{ ok: true }` or `{ ok: false, error }`; never rejects.
+ * mid fetches the file itself, so it is told what this browser would send for it — its
+ * identity and its cookies for that site (plus the page address the caller passes as
+ * `referrer`). Many media and file servers refuse a request without them. They go only to
+ * mid on this machine.
+ */
+async function sendToMid(payload) {
+  if (!FETCHABLE.test(payload.url || "")) {
+    return { ok: false, error: "mid can only download http, https and ftp links" };
+  }
+  const cookies = await cookiesFor(payload.url);
+  const message = { type: "capture", ...payload, user_agent: navigator.userAgent, ...(cookies ? { cookies } : {}) };
   return new Promise((resolve) => {
-    if (!FETCHABLE.test(payload.url || "")) {
-      resolve({ ok: false, error: "mid can only download http, https and ftp links" });
-      return;
-    }
-    chrome.runtime.sendNativeMessage(HOST, { type: "capture", ...payload }, (reply) => {
+    chrome.runtime.sendNativeMessage(HOST, message, (reply) => {
       const error = chrome.runtime.lastError
         ? chrome.runtime.lastError.message
         : !reply
@@ -66,6 +83,8 @@ chrome.contextMenus.onClicked.addListener((info) => {
 // Every response a page loads is looked at (headers only, nothing is read or stored beyond
 // the URL): videos, audio and HLS/DASH stream manifests are remembered per tab, counted on the
 // toolbar badge, listed in the popup, and offered by the on-page button (content.js).
+// Pictures are not found this way — image responses often carry no size, and a page loads
+// hundreds of them — but from what the page actually displays (see content.js, "mid:images").
 
 const STREAM_TYPES = /^(application\/(vnd\.apple\.mpegurl|x-mpegurl|dash\+xml)|audio\/(x-)?mpegurl)/i;
 const MEDIA_FILE = /\.(mp4|m4v|webm|mkv|mov|avi|flv|mp3|m4a|aac|ogg|oga|opus|wav|flac)(?:$|[?#])/i;
@@ -75,8 +94,8 @@ const SEGMENT = /\.(ts|m4s|cmfv|cmfa|aac\.ts)(?:$|[?#])|^video\/mp2t/i;
 // Players that deliver signed, split audio/video chunks (YouTube and similar). mid has no
 // way to turn those into a file, so they are recognised only to tell the user why.
 const ADAPTIVE_CHUNKS = /^https?:\/\/[^/]*\.googlevideo\.com\/videoplayback/i;
-// Smaller media is page furniture: hover previews, notification sounds.
-const MIN_BYTES = 300 * 1024;
+// Below these sizes it is page furniture: hover previews, UI sounds.
+const MIN_BYTES = { video: 300 * 1024, audio: 60 * 1024 };
 const MAX_PER_TAB = 40;
 
 /**
@@ -89,10 +108,11 @@ function classify(url, contentType, bytes) {
   const type = (contentType || "").toLowerCase();
   if (STREAM_TYPES.test(type) || STREAM_FILE.test(url)) return { kind: "stream" };
   if (SEGMENT.test(url) || SEGMENT.test(type)) return null;
-  const kind = type.startsWith("video/") ? "video" : type.startsWith("audio/") ? "audio" : MEDIA_FILE.test(url) ? "video" : null;
+  let kind = type.startsWith("video/") ? "video" : type.startsWith("audio/") ? "audio" : MEDIA_FILE.test(url) ? "video" : null;
   if (!kind) return null;
-  if (bytes !== null && bytes < MIN_BYTES) return null;
-  return { kind: /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac)(?:$|[?#])/i.test(url) ? "audio" : kind };
+  if (/\.(mp3|m4a|aac|ogg|oga|opus|wav|flac)(?:$|[?#])/i.test(url)) kind = "audio";
+  if (bytes !== null && bytes < MIN_BYTES[kind]) return null;
+  return { kind };
 }
 
 /** A display name for a media URL: its last path segment, decoded. */
@@ -134,10 +154,19 @@ function onResponse(details) {
   const bytes = total ? Number(total) : null;
   const found = classify(details.url, header("content-type"), bytes);
   if (!found) return;
+  // Some players fetch a file in windows named in the address itself (`bytestart`/`byteend`).
+  // The address without them is the whole file — and all its windows are one item.
+  const url = details.url.replace(/([?&])(bytestart|byteend)=\d+/g, "$1").replace(/[?&]+$/, "").replace(/\?&+/, "?").replace(/&&+/g, "&");
+  const windowed = url !== details.url;
   updateTab(details.tabId, (state) => {
     if (found.kind === "unsupported") return void (state.unsupported = true);
-    if (state.items.length >= MAX_PER_TAB || state.items.some((item) => item.url === details.url)) return;
-    state.items.push({ url: details.url, kind: found.kind, name: nameOf(details.url), bytes });
+    if (state.items.some((item) => item.url === url)) return;
+    // A window's size says nothing about the whole file.
+    state.items.push({ url, kind: found.kind, name: nameOf(url), bytes: windowed ? null : bytes });
+    // Streams first, then video, then audio.
+    const rank = { stream: 0, video: 1, audio: 2 };
+    state.items.sort((a, b) => rank[a.kind] - rank[b.kind]);
+    state.items.length = Math.min(state.items.length, MAX_PER_TAB);
   });
 }
 chrome.webRequest.onHeadersReceived.addListener(onResponse, { urls: ["http://*/*", "https://*/*"] }, ["responseHeaders"]);

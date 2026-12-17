@@ -8,7 +8,8 @@
     "contextMenus",
     "storage",
     "nativeMessaging",
-    "webRequest"
+    "webRequest",
+    "cookies"
   ],
   "host_permissions": [
     "<all_urls>"
