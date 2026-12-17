@@ -35,6 +35,7 @@ pub fn detach() -> Result<()> {
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0); // survive the terminal closing
     #[cfg(windows)]
     {
+        release_inherited_stdio();
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::os::windows::process::CommandExt::creation_flags(
@@ -56,6 +57,29 @@ pub fn detach() -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
     bail!("the daemon did not come up; see {}", log_path.display())
+}
+
+/// On Windows a child inherits every inheritable handle of its parent, and this process's own
+/// stdout/stderr are inheritable (that is how it received them). Left alone, the detached
+/// daemon would keep the launcher's output pipe open, and whoever captures the output of
+/// `mid daemon --detach` (a script, a test, an installer) would wait for the daemon to exit.
+#[cfg(windows)]
+fn release_inherited_stdio() {
+    use std::os::windows::io::AsRawHandle;
+    extern "system" {
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    let handles = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    for handle in handles {
+        // SAFETY: plain kernel32 call on this process's own standard handles; a null or
+        // invalid handle makes it fail harmlessly, and the result is not needed.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
 }
 
 /// Resolves when the process is asked to terminate (Ctrl-C, or SIGTERM from a service manager).
