@@ -50,6 +50,7 @@ pub mod ratelimit;
 pub mod resume;
 pub mod safety;
 pub mod segment;
+pub mod site;
 pub mod spider;
 pub mod store;
 

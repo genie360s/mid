@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "mid — Download with mid",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Detects videos, audio and streams on the pages you visit and downloads them with the mid download manager.",
   "permissions": [
     "downloads",

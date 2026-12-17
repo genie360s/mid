@@ -46,6 +46,10 @@ pub enum Error {
     #[error("server ignored the byte range")]
     RangeIgnored,
 
+    /// The address is a web page and no single file on it is obviously the download.
+    #[error("{0}")]
+    WebPage(String),
+
     #[error("{0}")]
     Other(String),
 }

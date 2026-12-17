@@ -31,6 +31,7 @@ fn capture(url: String, filename: Option<&str>) -> HostMessage {
         referrer: None,
         cookies: None,
         user_agent: None,
+        quality: Default::default(),
         verify: false,
         expect_size: None,
     })
@@ -275,6 +276,7 @@ async fn a_browser_download_is_taken_over_only_if_mid_can_fetch_the_same_file() 
             referrer: None,
             cookies: None,
             user_agent: None,
+            quality: Default::default(),
             verify: true,
             expect_size,
         })
@@ -353,6 +355,7 @@ async fn a_capture_is_fetched_the_way_the_browser_would_fetch_it() {
             referrer: context("https://site.example/watch"),
             cookies: context("session=abc123"),
             user_agent: context("TestBrowser/9"),
+            quality: Default::default(),
             verify: false,
             expect_size: None,
         })
@@ -379,5 +382,169 @@ async fn a_capture_is_fetched_the_way_the_browser_would_fetch_it() {
         "the page address is kept for resuming"
     );
     assert!(!stored.contains("abc123"), "cookies must not be persisted");
+    host.close().await;
+}
+
+/// A stand-in for yt-dlp: describes one video (a page title meant to trick output templates for
+/// addresses containing "hostile"), "fetches" it in two tracks, and records how it
+/// was called. Addresses containing "slow" hang while fetching; "broken" ones fail.
+#[cfg(unix)]
+fn fake_video_tool(data: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = data.join("mid/bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = r#"#!/bin/sh
+echo "$@" >> "$(dirname "$0")/calls"
+for last; do :; done
+case "$*" in
+  *" -J "*)
+    case "$last" in *broken*) echo "ERROR: [site] x: Video unavailable" >&2; exit 1;; esac
+    title='A film: part 1/2'
+    case "$last" in *hostile*) title='50%(id)s off $HOME ~';; esac
+    printf '{"title":"%s","ext":"mp4","filesize":30,"webpage_url":"%s"}\n' "$title" "$last" ;;
+  *)
+    echo "MID 10"; echo "MID 20"; echo "MID 4"; echo "MID 10"
+    # The address is not on the fetch command line; it is in the description yt-dlp is handed.
+    if grep -q slow info.json; then echo partial > media.mp4.part; sleep 60; fi
+    printf 'joined picture and sound bytes' > media.mp4 ;;
+esac
+"#;
+    let path = dir.join("yt-dlp");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_page_is_downloaded_through_the_video_tool() {
+    let page = |html: &str| Route {
+        content_type: "text/html".into(),
+        content_disposition: None,
+        supports_range: false,
+        ..route(html.as_bytes().to_vec(), "x", None)
+    };
+    let server = start(move |_| Some(page("<html>a player, and no file to link to</html>")));
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fake_video_tool(data.path());
+    let (host, info) = open(data.path(), out.path());
+    let base = server.base_url();
+
+    // YouTube goes straight to the tool; an ordinary page gets there once it yields no file.
+    for (id, url, name) in [
+        (
+            1,
+            "https://www.youtube.com/watch?v=abc".to_string(),
+            "A film part 1-2.mp4",
+        ),
+        (2, format!("{base}/watch"), "A film part 1-2 (1).mp4"),
+    ] {
+        send(&info, capture(url, None)).await;
+        let done = wait_for(&host, id, DownloadStatus::Completed).await;
+        assert_eq!(done.filename, name);
+        assert_eq!(
+            std::fs::read(out.path().join(name)).unwrap(),
+            b"joined picture and sound bytes"
+        );
+        assert_eq!(
+            (done.size, done.downloaded),
+            (Some(30), 30),
+            "both tracks are counted"
+        );
+        assert!(
+            !out.path().join(format!("{name}.part")).exists(),
+            "working directory removed"
+        );
+    }
+    // The address is passed after `--`, so it can never be read as an option.
+    let calls = std::fs::read_to_string(data.path().join("mid/bin/calls")).unwrap();
+    assert!(
+        calls.contains("-- https://www.youtube.com/watch?v=abc"),
+        "{calls}"
+    );
+
+    // A page chooses its own title: template and shell-like characters stay plain text.
+    send(&info, capture("https://youtu.be/hostile".into(), None)).await;
+    let done = wait_for(&host, 3, DownloadStatus::Completed).await;
+    assert_eq!(done.filename, "50%(id)s off $HOME ~.mp4");
+    assert!(out.path().join("50%(id)s off $HOME ~.mp4").exists());
+
+    // Its own words on failure; a page with neither file nor video keeps the plain message.
+    send(&info, capture("https://youtu.be/broken".into(), None)).await;
+    let failed = wait_for(&host, 4, DownloadStatus::Failed)
+        .await
+        .error
+        .unwrap();
+    assert!(failed.contains("Video unavailable"), "{failed}");
+    send(&info, capture(format!("{base}/broken"), None)).await;
+    let failed = wait_for(&host, 5, DownloadStatus::Failed)
+        .await
+        .error
+        .unwrap();
+    assert!(failed.contains("links to no downloadable file"), "{failed}");
+
+    // Pausing stops the tool and everything it started, and keeps what it had; deleting
+    // removes that too.
+    send(&info, capture("https://youtu.be/slow".into(), Some("slow"))).await;
+    let work = out.path().join("slow.mp4.part");
+    for _ in 0..200 {
+        if work.join("media.mp4.part").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(host.manager.pause(6));
+    let marker = out.path().to_str().unwrap().to_string();
+    let running = || {
+        let ps = std::process::Command::new("ps")
+            .args(["-axo", "command"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&ps.stdout)
+            .lines()
+            .any(|l| l.contains("yt-dlp") && l.contains(&marker))
+    };
+    for _ in 0..200 {
+        if !running() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!running(), "the tool must not keep running after a pause");
+    assert!(
+        work.join("media.mp4.part").exists(),
+        "partial data is kept for resuming"
+    );
+    assert_eq!(host.manager.get(6).unwrap().status, DownloadStatus::Paused);
+    assert!(host.manager.remove(6, true));
+    assert!(!work.exists());
+    host.close().await;
+}
+
+/// Video downloads go through the same proxy as everything else.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn video_downloads_use_the_configured_proxy() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fake_video_tool(data.path());
+    let mut store = mid_core::store::Store::default();
+    store.settings.client.proxy = Some("http://127.0.0.1:9".into());
+    store
+        .save(&mid_core::store::store_path(data.path()))
+        .unwrap();
+    let (host, info) = open(data.path(), out.path());
+    send(
+        &info,
+        capture("https://www.youtube.com/watch?v=abc".into(), None),
+    )
+    .await;
+    wait_for(&host, 1, DownloadStatus::Completed).await;
+    let calls = std::fs::read_to_string(data.path().join("mid/bin/calls")).unwrap();
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+    assert!(
+        calls
+            .lines()
+            .all(|l| l.contains("--proxy http://127.0.0.1:9")),
+        "{calls}"
+    );
     host.close().await;
 }

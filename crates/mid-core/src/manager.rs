@@ -9,10 +9,11 @@
 
 use crate::category::{category_of, Category};
 use crate::control::Control;
-use crate::detect::{self, MediaKindSer, ResourceKind};
-use crate::download::{BrowserContext, DownloadOptions, Downloader, Progress};
+use crate::detect;
+use crate::download::{BrowserContext, DownloadOptions, Downloader, Progress, Source};
 use crate::error::{Error, Result};
 use crate::safety;
+use crate::site::{self, Quality};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -93,6 +94,9 @@ pub struct DownloadEntry {
     pub referrer: Option<String>,
     #[serde(default)]
     pub user_agent: Option<String>,
+    /// What to save if this is a video page.
+    #[serde(default, deserialize_with = "crate::site::lenient")]
+    pub quality: Quality,
     /// True once this entry has claimed its own file name on disk (see `Inner::pin_free_name`).
     /// Until then `filename` is only a guess and no file under that name belongs to the entry.
     #[serde(default)]
@@ -125,6 +129,8 @@ struct Inner {
     retries: AtomicU32,
     /// Safety policy applied to every download a worker starts from now on.
     safety: Mutex<safety::Policy>,
+    /// mid's data directory, where optional video support lives (see [`crate::site`]).
+    data_dir: Mutex<PathBuf>,
     /// Runtime the workers run on; captured so `add`/`start` work from any thread (UI command
     /// threads, the blocking IPC thread).
     runtime: tokio::runtime::Handle,
@@ -228,6 +234,7 @@ impl Manager {
                 sem: Arc::new(Semaphore::new(max_concurrent.max(1))),
                 retries: AtomicU32::new(0),
                 safety: Mutex::new(safety::Policy::default()),
+                data_dir: Mutex::new(PathBuf::new()),
                 runtime: tokio::runtime::Handle::current(),
             }),
         }
@@ -236,6 +243,18 @@ impl Manager {
     /// Set the automatic retry count applied to transient download failures.
     pub fn set_retries(&self, retries: u32) {
         self.inner.retries.store(retries, Ordering::SeqCst);
+    }
+
+    /// Tell the manager where mid's data directory is.
+    pub fn set_data_dir(&self, dir: &Path) {
+        *self.inner.data_dir.lock().unwrap() = dir.to_path_buf();
+    }
+
+    /// Video support, if it is installed. Looked up each time, so turning it on takes effect
+    /// for the next download.
+    pub fn video_tool(&self) -> Option<site::Tool> {
+        self.downloader
+            .video_tool(&self.inner.data_dir.lock().unwrap())
     }
 
     /// Set how finished downloads are screened (applies to downloads started afterwards).
@@ -289,6 +308,7 @@ impl Manager {
             safety: None,
             referrer: origin.referrer,
             user_agent: origin.user_agent,
+            quality: opts.quality,
             named: false,
         };
         if let Some(cookies) = origin.cookies {
@@ -509,6 +529,7 @@ impl Manager {
     fn spawn_worker(&self, id: DownloadId, url: String, mut opts: DownloadOptions) {
         let downloader = self.downloader.clone();
         let inner = self.inner.clone();
+        let tool = self.video_tool();
         self.inner.runtime.spawn(async move {
             opts.safety = inner.safety.lock().unwrap().clone();
             // Requests for this download carry what its browser would send.
@@ -594,10 +615,10 @@ impl Manager {
                 });
                 // Raced against cancel: a server that never answers must not pin the slot.
                 let probed = tokio::select! {
-                    r = downloader.resolve(&url) => r,
+                    r = downloader.find_source(tool.as_ref(), &url, opts.quality) => r,
                     _ = control.cancelled() => Err(Error::Cancelled),
                 };
-                let info = match probed {
+                let source = match probed {
                     Ok(i) => i,
                     Err(e) if e.is_retryable() && attempt < max_retries => {
                         attempt += 1;
@@ -618,46 +639,59 @@ impl Manager {
                 if control.is_cancelled() {
                     break Err(Error::Cancelled); // paused/stopped while probing
                 }
+                let (guess, size, ext) = match &source {
+                    Source::File(info) => (&info.filename, info.size, None),
+                    // A stream manifest is not the download — the media it describes is.
+                    // `index.m3u8` is saved as `index.ts`, the assembled stream.
+                    Source::Stream(info, ext) => (&info.filename, info.size, Some(*ext)),
+                    Source::Video(video) => (&video.filename, video.size, None),
+                };
                 // First run of this entry: claim a name of its own, so it never writes over an
                 // existing file or shares a `.part`. The name is recorded, so a resume reuses it.
-                // A stream manifest (HLS/DASH) is not the download — the media it describes is.
-                let stream_ext = match info.kind {
-                    ResourceKind::Media(MediaKindSer::Hls) => Some("ts"),
-                    ResourceKind::Media(MediaKindSer::Dash) => Some("mp4"),
-                    _ => None,
-                };
                 if !inner.entries.lock().unwrap().get(&id).is_some_and(|e| e.named) {
-                    let mut wanted = opts.filename.clone().unwrap_or_else(|| info.filename.clone());
-                    if let Some(ext) = stream_ext {
-                        // `index.m3u8` is saved as `index.ts`, the assembled stream.
+                    let mut wanted = opts.filename.clone().unwrap_or_else(|| guess.clone());
+                    if let Some(ext) = ext {
                         let stem = wanted.rsplit_once('.').map_or(wanted.as_str(), |(stem, _)| stem);
                         wanted = format!("{stem}.{ext}");
+                    } else if let Source::Video(video) = &source {
+                        wanted = video.named(&wanted);
                     }
                     opts.filename = Some(inner.pin_free_name(id, &opts.output_dir, &wanted));
                 }
 
                 inner.update(id, |e| {
-                    e.content_type = info.content_type.clone();
-                    e.size = info.size;
-                    e.resumable = info.resumable;
+                    if let Source::File(info) | Source::Stream(info, _) = &source {
+                        e.content_type = info.content_type.clone();
+                        e.resumable = info.resumable;
+                    } else {
+                        e.resumable = true;
+                    }
+                    e.size = size;
                     e.status = DownloadStatus::Downloading;
                     e.error = None;
                 });
 
-                let r = if stream_ext.is_some() {
-                    let name = opts.filename.as_deref().unwrap_or(&info.filename);
-                    let dest = opts.output_dir.join(name);
-                    // A retry starts the assembly over; clear this entry's own earlier attempt.
-                    let _ = tokio::fs::remove_file(format!("{}.part", dest.display())).await;
-                    // ponytail: the grabber cannot be paused mid-stream; pause takes effect
-                    // only between attempts. Thread `Control` through `media::grab` to fix.
-                    downloader
-                        .grab_media(&info.final_url, &dest, &opts.safety, Some(cb.clone()))
-                        .await
-                } else {
-                    downloader
-                        .download_info_controlled(&info, &opts, Some(cb.clone()), Some(control.clone()))
-                        .await
+                let dest = opts.output_dir.join(opts.filename.as_deref().unwrap_or(guess));
+                let r = match &source {
+                    Source::File(info) => {
+                        downloader
+                            .download_info_controlled(info, &opts, Some(cb.clone()), Some(control.clone()))
+                            .await
+                    }
+                    Source::Stream(info, _) => {
+                        // A retry starts the assembly over; clear this entry's own earlier attempt.
+                        let _ = tokio::fs::remove_file(format!("{}.part", dest.display())).await;
+                        // ponytail: the grabber cannot be paused mid-stream; pause takes effect
+                        // only between attempts. Thread `Control` through `media::grab` to fix.
+                        downloader
+                            .grab_media(&info.final_url, &dest, &opts.safety, Some(cb.clone()))
+                            .await
+                    }
+                    Source::Video(video) => {
+                        downloader
+                            .download_video(video, &dest, &opts, Some(cb.clone()), Some(control.clone()))
+                            .await
+                    }
                 };
                 match r {
                     Err(ref e) if e.is_retryable() && attempt < max_retries => {
@@ -738,6 +772,7 @@ fn opts_from_entry(e: &DownloadEntry) -> DownloadOptions {
         filename: e.filename_override.clone(),
         overwrite: true,                   // resuming/restarting an entry we own
         safety: safety::Policy::default(), // the worker applies the manager's policy
+        quality: e.quality,
     }
 }
 
@@ -746,7 +781,9 @@ fn delete_artifacts(dest: &Path) {
     for suffix in [".part", ".mid"] {
         let mut p = dest.as_os_str().to_os_string();
         p.push(suffix);
-        let _ = std::fs::remove_file(PathBuf::from(p));
+        let p = PathBuf::from(p);
+        // A video's working area is a directory; everything else is a file.
+        let _ = std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir_all(&p));
     }
 }
 
@@ -798,6 +835,7 @@ mod tests {
             safety: None,
             referrer: None,
             user_agent: None,
+            quality: Quality::default(),
             named: false,
         }
     }

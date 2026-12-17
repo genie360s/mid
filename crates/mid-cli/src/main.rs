@@ -16,9 +16,10 @@ use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use mid_core::control::Control;
 use mid_core::detect::ResourceKind;
-use mid_core::download::{DownloadOptions, Downloader, Progress, DEFAULT_CONNECTIONS};
+use mid_core::download::{DownloadOptions, Downloader, Progress, Source, DEFAULT_CONNECTIONS};
 use mid_core::nmh::{CaptureRequest, HostMessage};
 use mid_core::safety::{self, Verdict};
+use mid_core::site::{self, Quality};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,6 +67,9 @@ enum Command {
         /// Deliver the file without the malware screen (no scan, no quarantine).
         #[arg(long)]
         no_screen: bool,
+        /// For video pages: 360, 720, 1080 or 4k (MP4), or mp3, wav, flac (sound only).
+        #[arg(short = 'q', long, default_value = "1080")]
+        quality: Quality,
     },
     /// Probe a URL and print what mid detects, without downloading.
     Probe {
@@ -109,6 +113,12 @@ enum Command {
         #[command(subcommand)]
         action: SetupAction,
     },
+    /// Turn support for video sites (YouTube and others) on or off; run `install` again to
+    /// update it. Installs the open-source yt-dlp in mid's data directory.
+    Video {
+        #[command(subcommand)]
+        action: SetupAction,
+    },
     /// Start `mid daemon` automatically at login (or stop doing so).
     Service {
         #[command(subcommand)]
@@ -138,6 +148,9 @@ enum Command {
         /// Save as this filename (otherwise detected).
         #[arg(short = 'o', long)]
         output: Option<String>,
+        /// For video pages: 360, 720, 1080 or 4k (MP4), or mp3, wav, flac (sound only).
+        #[arg(short = 'q', long, default_value = "1080")]
+        quality: Quality,
     },
     /// Verify a file against a SHA-256 checksum (`sha256:<hex>` or bare hex).
     Verify {
@@ -188,6 +201,34 @@ async fn main() -> Result<()> {
         Command::Browser {
             action: SetupAction::Uninstall,
         } => setup::uninstall_browser()?,
+        Command::Video {
+            action: SetupAction::Install,
+        } => {
+            println!("downloading the current yt-dlp…");
+            println!(
+                "video support is on (yt-dlp {})",
+                site::install(&dl, &data_dir()).await?
+            );
+            for helper in site::Tool::find(&data_dir(), None)
+                .iter()
+                .flat_map(|t| t.missing())
+            {
+                println!("not found: {helper}");
+            }
+            println!(
+                "only download what you have the right to; some sites' terms forbid downloading"
+            );
+        }
+        Command::Video {
+            action: SetupAction::Uninstall,
+        } => println!(
+            "{}",
+            if site::uninstall(&data_dir()) {
+                "video support removed"
+            } else {
+                "video support was not installed by mid"
+            }
+        ),
         Command::Service {
             action: SetupAction::Install,
         } => setup::install_service()?,
@@ -203,12 +244,17 @@ async fn main() -> Result<()> {
         Command::Pause { id } => remote::control(HostMessage::Pause { id })?,
         Command::Resume { id } => remote::control(HostMessage::Resume { id })?,
         Command::Stop { id } => remote::control(HostMessage::Stop { id })?,
-        Command::Add { url, output } => remote::control(HostMessage::Capture(CaptureRequest {
+        Command::Add {
+            url,
+            output,
+            quality,
+        } => remote::control(HostMessage::Capture(CaptureRequest {
             url,
             filename: output,
             referrer: None,
             cookies: None,
             user_agent: None,
+            quality,
             verify: false,
             expect_size: None,
         }))?,
@@ -239,22 +285,34 @@ async fn main() -> Result<()> {
             overwrite,
             checksum,
             no_screen,
+            quality,
         } => {
-            let info = dl.resolve(&url).await.context("probe failed")?;
-            print_info(&info);
-            // A streaming manifest isn't a plain file — assemble it with the media grabber.
-            if let ResourceKind::Media(_) = info.kind {
-                eprintln!(
-                    "\nnote: streaming manifest detected — assembling with the media grabber."
-                );
-                grab(&dl, &url, dir, output).await?;
-                return Ok(());
-            }
-            if !info.is_downloadable() {
-                eprintln!("warning: this URL does not look like a downloadable file.");
-            }
+            let tool = dl.video_tool(&data_dir());
+            let source = dl
+                .find_source(tool.as_ref(), &url, quality)
+                .await
+                .context("probe failed")?;
+            let size = match &source {
+                Source::Stream(..) => {
+                    eprintln!(
+                        "note: streaming manifest detected — assembling with the media grabber."
+                    );
+                    return grab(&dl, &url, dir, output).await;
+                }
+                Source::File(info) => {
+                    print_info(info);
+                    if !info.is_downloadable() {
+                        eprintln!("warning: this URL does not look like a downloadable file.");
+                    }
+                    info.size
+                }
+                Source::Video(video) => {
+                    println!("video:     {}", video.filename);
+                    video.size
+                }
+            };
 
-            let bar = make_bar(info.size);
+            let bar = make_bar(size);
             let bar_cb = bar.clone();
             let progress: Arc<dyn Fn(Progress) + Send + Sync> = Arc::new(move |p: Progress| {
                 if let Some(total) = p.total {
@@ -272,6 +330,7 @@ async fn main() -> Result<()> {
                     enabled: !no_screen,
                     ..Default::default()
                 },
+                quality,
             };
 
             // Ctrl-C pauses the download (persisting resume state) rather than killing it.
@@ -284,9 +343,26 @@ async fn main() -> Result<()> {
                 }
             });
 
-            let result = dl
-                .download_info_controlled(&info, &opts, Some(progress), Some(control))
-                .await;
+            let result = match &source {
+                Source::Video(video) => {
+                    let name = opts
+                        .filename
+                        .as_ref()
+                        .map_or_else(|| video.filename.clone(), |n| video.named(n));
+                    dl.download_video(
+                        video,
+                        &opts.output_dir.join(name),
+                        &opts,
+                        Some(progress),
+                        Some(control),
+                    )
+                    .await
+                }
+                Source::File(info) | Source::Stream(info, _) => {
+                    dl.download_info_controlled(info, &opts, Some(progress), Some(control))
+                        .await
+                }
+            };
             bar.finish_and_clear();
             // A held file is offered to the user; accepting it continues as a normal success.
             let result = match result {
@@ -435,6 +511,7 @@ async fn spider(
                 referrer: Some(url.to_string()),
                 cookies: None,
                 user_agent: None,
+                quality: Default::default(),
                 verify: false,
                 expect_size: None,
             });

@@ -120,7 +120,13 @@ async fn claimed_name_is_persisted_as_soon_as_it_is_chosen() {
     std::fs::write(out.path().join("a.bin"), b"mine").unwrap();
 
     let host = Host::open(data.path(), out.path().to_path_buf(), true).unwrap();
-    let id = host.add(format!("{}/a.bin", server.base_url()), None, None, None);
+    let id = host.add(
+        format!("{}/a.bin", server.base_url()),
+        None,
+        None,
+        None,
+        Default::default(),
+    );
     wait_for(&host.manager, id, DownloadStatus::Downloading).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
 

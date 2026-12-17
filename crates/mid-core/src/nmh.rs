@@ -30,6 +30,9 @@ pub struct CaptureRequest {
     pub cookies: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
+    /// What to save if the address is a video page.
+    #[serde(default, deserialize_with = "crate::site::lenient")]
+    pub quality: crate::site::Quality,
     /// Set when the browser already has this download and offers to hand it over: the host
     /// first checks that it can fetch the same file (see `Host::capture`) and refuses
     /// otherwise, so the browser keeps a download mid could not have completed.
@@ -204,6 +207,7 @@ mod tests {
                 referrer: None,
                 cookies: None,
                 user_agent: None,
+                quality: Default::default(),
                 verify: false,
                 expect_size: None,
             })
@@ -253,6 +257,7 @@ mod tests {
                 referrer: None,
                 cookies: None,
                 user_agent: None,
+                quality: Default::default(),
                 verify: false,
                 expect_size: None,
             }),

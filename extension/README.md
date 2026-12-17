@@ -50,9 +50,10 @@ may not read those folders, and a host launched from one hangs behind a permissi
 - **Site access:** detection needs `<all_urls>`, `webRequest` and `cookies`. Response *headers* are
   inspected to recognise media; nothing is read from pages and nothing is sent anywhere except
   the address you choose, to mid on this machine.
-- **Not downloadable:** players that fetch signed, split audio/video chunks (YouTube and
-  similar) and DRM-protected streams. The popup says so instead of offering a broken file.
-  Tiny clips (under 300 KB) and stream segments are ignored on purpose.
+- **Video pages:** some players (YouTube) have no file behind them, only signed, split
+  audio/video chunks. The extension then offers the page itself, with a choice of format, and
+  mid downloads it with its optional video support (see the main README). DRM-protected
+  streams are not downloadable. Tiny clips (under 300 KB) and stream segments are ignored.
 - A captured **stream** (`.m3u8` / `.mpd`) is assembled by mid into one file (`.ts` / `.mp4`).
   Separate audio and video tracks are not joined; encrypted streams are refused.
 - mid fetches the file itself, so the extension tells it what the browser would send: the

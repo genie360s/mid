@@ -44,6 +44,7 @@ without it. CI runs the same script on Linux, macOS and Windows.
 | App/daemon shared behaviour, IPC requests | `crates/mid-core/src/host.rs`, `ipc.rs`, `nmh.rs` |
 | A CLI command | `crates/mid-cli/src/main.rs` (+ `remote.rs`, `daemon.rs`, `setup.rs`) |
 | A desktop-app command | `src-tauri/src/main.rs`, then `ui/src/main.js` |
+| YouTube and other video pages, formats | `crates/mid-core/src/site.rs` (drives the user's yt-dlp) |
 | The extension | `extension/background.js`, tests in `tests/extension/` |
 | Install / CI / version | `scripts/`, `.github/workflows/`, `VERSION` |
 

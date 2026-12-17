@@ -82,7 +82,7 @@ body {
     @apply ml-auto grid place-items-center w-7 h-7 rounded-md text-mid-faint hover:bg-mid-elevated hover:text-mid-text transition;
   }
   .modal-body {
-    @apply p-4;
+    @apply p-4 max-h-[calc(100vh-9rem)] overflow-y-auto;
   }
   .modal-foot {
     @apply flex items-center gap-2 px-4 h-14 border-t border-mid-border;

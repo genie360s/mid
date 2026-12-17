@@ -177,8 +177,9 @@ try {
     return targetInfos.find((t) => t.type === "service_worker" && t.url.startsWith(`chrome-extension://${id}/`));
   });
   const { sessionId } = await send("Target.attachToTarget", { targetId: worker.targetId, flatten: true });
+  // Generous timeout: a cold browser profile can take tens of seconds to answer (see below).
   const inWorker = async (expression) => {
-    const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
+    const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId, 180_000);
     assert.equal(exceptionDetails, undefined, exceptionDetails?.exception?.description);
     return result.value;
   };

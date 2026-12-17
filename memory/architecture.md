@@ -29,6 +29,7 @@ One engine, four front ends. Everything that downloads goes through `mid-core`.
 | `control`, `ratelimit` | cancellation; token-bucket speed limit (debt-carrying) | pure-ish |
 | `safety` | post-download screen, OS origin mark, quarantine/release | pure `inspect`/`judge` + I/O |
 | `ftp`, `media`, `spider` | FTP client; HLS/DASH grabber; page link extraction | I/O + pure parsers |
+| `site` | video pages: finds/installs yt-dlp, probes and fetches with it (optional, never bundled) | pure parsing + I/O |
 | `checksum` | streaming SHA-256 | pure |
 | `manager` | many downloads: status, pause/resume/stop/remove/release, events | I/O |
 | `store`, `queue`, `config` | persisted state; queues/schedules (data model); client config | pure + I/O |

@@ -19,6 +19,7 @@ use crate::ratelimit::RateLimiter;
 use crate::resume::DownloadState;
 use crate::safety;
 use crate::segment::{self, Segment};
+use crate::site::{self, Quality};
 use futures_util::StreamExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -62,6 +63,8 @@ pub struct DownloadOptions {
     pub overwrite: bool,
     /// How the finished file is screened before it is delivered.
     pub safety: safety::Policy,
+    /// What to save when the address is a video page (ignored for ordinary files).
+    pub quality: Quality,
 }
 
 impl Default for DownloadOptions {
@@ -72,8 +75,17 @@ impl Default for DownloadOptions {
             filename: None,
             overwrite: false,
             safety: safety::Policy::default(),
+            quality: Quality::default(),
         }
     }
+}
+
+/// Where a download's bytes come from, once its address has been looked at.
+pub enum Source {
+    File(ResourceInfo),
+    /// An HLS/DASH manifest, and the extension of the assembled file.
+    Stream(ResourceInfo, &'static str),
+    Video(Box<site::Video>),
 }
 
 /// What the browser knew about a download it handed over.
@@ -187,14 +199,93 @@ impl Downloader {
                 tracing::info!(target: "mid_core::download", page = %info.final_url, file = %only, "web page resolved to its download");
                 self.probe(only).await
             }
-            [] => Err(Error::other(
-                "this address is a web page, not a file, and it links to no downloadable file",
+            [] => Err(Error::WebPage(
+                "this address is a web page, not a file, and it links to no downloadable file".into(),
             )),
-            many => Err(Error::other(format!(
+            many => Err(Error::WebPage(format!(
                 "this address is a web page linking to {} downloadable files; pick one (Grabber, or `mid spider`)",
                 many.len()
             ))),
         }
+    }
+
+    /// Video support as found on this machine, using this engine's proxy.
+    pub fn video_tool(&self, data_dir: &Path) -> Option<site::Tool> {
+        site::Tool::find(data_dir, self.config.proxy.as_deref())
+    }
+
+    /// Work out what `url` is: a file, a stream, or a page with a video on it. Known video
+    /// sites go straight to `tool`; any other page only once no file was found on it.
+    pub async fn find_source(
+        &self,
+        tool: Option<&site::Tool>,
+        url: &str,
+        quality: Quality,
+    ) -> Result<Source> {
+        if !site::is_video_site(url) {
+            match self.resolve(url).await {
+                Ok(info) => {
+                    return Ok(match info.kind {
+                        detect::ResourceKind::Media(detect::MediaKindSer::Hls) => {
+                            Source::Stream(info, "ts")
+                        }
+                        detect::ResourceKind::Media(detect::MediaKindSer::Dash) => {
+                            Source::Stream(info, "mp4")
+                        }
+                        _ => Source::File(info),
+                    })
+                }
+                Err(no_file @ Error::WebPage(_)) => {
+                    // The page has no file; perhaps a video. If not, the first answer stands.
+                    let Some(tool) = tool else {
+                        return Err(no_file);
+                    };
+                    return match tool.probe(url, quality).await {
+                        Ok(video) => Ok(Source::Video(Box::new(video))),
+                        Err(e) => {
+                            tracing::debug!(target: "mid_core::download", error = %e, "no video on the page either");
+                            Err(no_file)
+                        }
+                    };
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let tool = tool.ok_or_else(|| Error::other(site::NOT_INSTALLED))?;
+        Ok(Source::Video(Box::new(tool.probe(url, quality).await?)))
+    }
+
+    /// Download a video page's `video` to `dest`. Work happens in the directory `<dest>.part`;
+    /// cancelling leaves it there and the next attempt continues from it.
+    pub async fn download_video(
+        &self,
+        video: &site::Video,
+        dest: &Path,
+        opts: &DownloadOptions,
+        progress: Option<ProgressCallback>,
+        control: Option<Arc<Control>>,
+    ) -> Result<PathBuf> {
+        if dest.exists() && !opts.overwrite {
+            return Err(Error::other(format!(
+                "{} already exists (use overwrite)",
+                dest.display()
+            )));
+        }
+        let work = with_suffix(dest, "part");
+        let rate = self.limiter.as_ref().map_or(0, |l| l.rate());
+        let media = video
+            .fetch(&work, rate, progress.as_ref(), control.as_deref())
+            .await?;
+        let delivered = deliver(&media, dest, &video.url, &opts.safety).await;
+        if matches!(delivered, Ok(_) | Err(Error::Quarantined { .. })) {
+            let _ = tokio::fs::remove_dir_all(&work).await;
+        }
+        delivered
+    }
+
+    /// GET `url`, failing on an error status.
+    pub(crate) async fn fetch(&self, url: &str) -> Result<reqwest::Response> {
+        Ok(self.client.get(url).send().await?.error_for_status()?)
     }
 
     /// Spider a web page: fetch its HTML and return the downloadable links it references,

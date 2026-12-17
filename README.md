@@ -98,6 +98,7 @@ archives and does not send file hashes to any reputation service.
 
 ```text
 mid get <URL> [-c N] [-d DIR] [-o NAME] [--overwrite] [--checksum sha256:HEX] [--no-screen]
+              [-q 360|720|1080|4k|mp3|wav|flac]      format, for video pages
 mid probe <URL>                         detect only
 mid grab <URL> [-d DIR] [-o NAME]       assemble an HLS/DASH stream into one file
 mid spider <URL> [--same-host] [--ext mp4,zip] [--download]
@@ -107,6 +108,7 @@ mid accept <ID | FILE.quarantined> [--force]
 
 mid daemon [--detach]                   run mid in the background, no window
 mid add <URL> | list | pause <ID> | resume <ID> | stop <ID> | shutdown
+mid video install|uninstall             support for YouTube and other video sites
 mid browser install|uninstall           register mid with Chrome / Edge / Chromium / Brave
 mid service install|uninstall           start the daemon at login (launchd / systemd / Run key)
 ```
@@ -153,9 +155,39 @@ and your cookies for that site, because media and file servers routinely refuse 
 that does not look like it comes from the browser session that found the file. A browser download is only
 cancelled *after* mid has accepted it, so nothing is lost if mid is not running.
 
-**What it cannot download:** sites that deliver signed, split audio and video chunks —
-YouTube is the best-known — and DRM-protected streams. mid says so on those pages instead of
-offering a broken file. Details: [`extension/README.md`](./extension/README.md).
+**YouTube and other video sites** work once you turn on video support — see
+[Video sites](#video-sites). DRM-protected streams cannot be downloaded. Details: [`extension/README.md`](./extension/README.md).
+
+## Video sites
+
+YouTube and similar sites have no video file to download: they send picture and sound as
+separate tracks, behind addresses unlocked by a script the site keeps changing. Download
+websites handle this by running the open-source [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+and joining the tracks with ffmpeg; mid does the same, on your own computer.
+
+1. **Turn it on:** *Options → Video sites → Turn on*, or `mid video install`. This downloads
+   the current official yt-dlp and checks it against its published checksum. It is not part of
+   mid, and nothing is downloaded until you ask.
+2. **Install the helpers** if mid says they are missing: ffmpeg (for anything above 360p and
+   for sound-only files) and Deno or Node.js 22+ (for YouTube's script). On macOS:
+   `brew install ffmpeg deno`.
+3. **Download:** hover the video or open the toolbar popup and pick a format, use *Add URL* in
+   the app, or `mid get <page address> -q 720`.
+
+| Format | What you get |
+|---|---|
+| MP4 360p, 720p, 1080p | H.264 + AAC, plays everywhere; the nearest smaller size if the video has no such size |
+| MP4 4K | usually AV1, which needs a recent player (VLC, Chrome; QuickTime only on newer Macs) |
+| MP3, WAV, FLAC | sound only. WAV and FLAC are bigger, not better: the site's sound is already compressed |
+
+Pages on other sites that contain a video but no downloadable file are tried the same way.
+
+- If a site stops working, press **Update** (or run `mid video install` again).
+- After many downloads YouTube may ask your connection to prove it is not a robot; mid retries,
+  then tells you to wait. Your cookies are never given to yt-dlp, so private and
+  members-only videos are not available.
+- Save only what you have the right to. YouTube's terms forbid downloading except where
+  YouTube or the rights holders allow it, and the law on it differs between countries.
 
 ## Testing
 

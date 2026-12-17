@@ -17,6 +17,10 @@
       .meta { color: #868d99; font-size: 11px; }
       button { font: inherit; color: #0b0c0e; background: #2dd4bf; border: 0; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
       button:disabled { background: #242933; color: #868d99; cursor: default; }
+      #video { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #242933; }
+      #video[hidden] { display: none; }
+      #video span { flex: 1; }
+      select { font: inherit; color: #e7e9ec; background: #1a1d23; border: 1px solid #242933; border-radius: 6px; padding: 3px 4px; }
       .empty, #status { padding: 10px 12px; color: #868d99; }
       #status:empty { display: none; }
       .switch { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #242933; cursor: pointer; }
@@ -34,6 +38,11 @@
     <label class="switch" title="When on, downloads worth a download manager (large files, archives, installers, media) move to mid automatically — only if mid is running and can fetch the same file.">
       <input type="checkbox" id="smart" /> Smart downloads <span id="smart-state"></span>
     </label>
+    <div id="video" hidden>
+      <span>Video on this page</span>
+      <select id="quality" aria-label="Format"><option value="4k">MP4 · 4K</option><option value="1080" selected>MP4 · 1080p</option><option value="720">MP4 · 720p</option><option value="360">MP4 · 360p</option><option value="mp3">MP3 · sound only</option><option value="wav">WAV · sound only</option><option value="flac">FLAC · sound only</option></select>
+      <button id="video-download">Download</button>
+    </div>
     <ul id="items"></ul>
     <ul id="running"></ul>
     <div id="pictures-title"></div>

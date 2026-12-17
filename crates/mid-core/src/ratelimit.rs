@@ -58,6 +58,11 @@ impl RateLimiter {
         })
     }
 
+    /// The current rate in bytes/second (`0` = unlimited).
+    pub fn rate(&self) -> u64 {
+        self.bucket.lock().unwrap().rate
+    }
+
     /// Change the rate at runtime (`0` = unlimited).
     pub fn set_rate(&self, rate: u64) {
         let mut b = self.bucket.lock().unwrap();

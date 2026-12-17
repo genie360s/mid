@@ -161,6 +161,7 @@ mod tests {
             safety: None,
             referrer: None,
             user_agent: None,
+            quality: Default::default(),
             named: false,
         }
     }

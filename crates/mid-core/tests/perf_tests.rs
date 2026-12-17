@@ -42,6 +42,7 @@ async fn throughput(size: usize, connections: u32) -> f64 {
             enabled: false,
             ..Default::default()
         },
+        ..Default::default()
     };
     let started = Instant::now();
     let path = Downloader::new()

@@ -268,6 +268,7 @@ mod tests {
                 referrer: None,
                 cookies: None,
                 user_agent: None,
+                quality: Default::default(),
                 verify: false,
                 expect_size: None,
             }),

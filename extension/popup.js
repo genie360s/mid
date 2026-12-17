@@ -3,9 +3,9 @@ const $ = (id) => document.getElementById(id);
 const megabytes = (bytes) => (bytes ? ` · ${(bytes / 1048576).toFixed(1)} MB` : "");
 
 /** Send one URL to mid and report the outcome on `button` and in the status line. */
-async function download(button, url, referrer) {
+async function download(button, url, referrer, quality) {
   button.disabled = true;
-  const result = await chrome.runtime.sendMessage({ type: "mid:send", url, referrer });
+  const result = await chrome.runtime.sendMessage({ type: "mid:send", url, referrer, quality });
   button.textContent = result.ok ? "Sent ✓" : "Failed";
   $("status").textContent = result.ok ? "" : `mid: ${result.error}`;
   if (!result.ok) button.disabled = false;
@@ -27,11 +27,17 @@ async function render() {
     row.append(info, button);
     return row;
   }));
-  if (!state.items.length) {
+  // A page whose player has no file behind it (YouTube): the page's address is what mid needs.
+  $("video").hidden = !state.videoPage;
+  const { quality } = await chrome.storage.sync.get({ quality: "1080" });
+  // The last choice, if this version offers it (another device may have stored a newer one).
+  if ([...$("quality").options].some((o) => o.value === quality)) $("quality").value = quality;
+  $("quality").addEventListener("change", () => chrome.storage.sync.set({ quality: $("quality").value }));
+  $("video-download").addEventListener("click", () => download($("video-download"), tab.url, tab.url, $("quality").value));
+
+  if (!state.items.length && !state.videoPage) {
     const empty = Object.assign(document.createElement("li"), { className: "empty" });
-    empty.textContent = state.unsupported
-      ? "This site streams signed, split audio and video chunks (as YouTube does). mid cannot download it."
-      : "No video, audio or stream seen on this page yet. Start playback and open this again.";
+    empty.textContent = "No video, audio or stream seen on this page yet. Start playback and open this again.";
     $("items").append(empty);
   }
   $("page").addEventListener("click", () => download($("page"), tab.url));

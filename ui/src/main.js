@@ -251,11 +251,11 @@ async function call(cmd, args) {
   catch (e) { toast(`${cmd} failed: ${e}`); logLine(`ERROR ${cmd}: ${e}`); return null; }
 }
 
-async function addDownload({ url, dir, connections, filename }) {
+async function addDownload({ url, dir, connections, filename, quality }) {
   if (!url) return;
   logLine(`add ${url}`);
   if (!inTauri) { seedDemo(url, filename); return; }
-  await call("add_download", { url, dir: dir || null, connections: connections || null, filename: filename || null });
+  await call("add_download", { url, dir: dir || null, connections: connections || null, filename: filename || null, quality: quality || null });
 }
 
 const act = {
@@ -310,9 +310,29 @@ function openAddUrl() {
         dir: $("#m-dir", root).value.trim(),
         filename: $("#m-file", root).value.trim(),
         connections: Number($("#m-conn", root).value) || null,
+        quality: $("#m-quality", root).value,
       });
       closeModal();
     });
+  });
+}
+
+/** The "Video sites" box in Options: whether support is on, and the button to turn it on or update it. */
+async function showVideoSupport(root) {
+  const [state, button, note] = ["#o-video-state", "#o-video", "#o-video-note"].map((s) => $(s, root));
+  const paint = (s) => {
+    state.textContent = s?.installed ? "on" : "off";
+    button.textContent = s?.installed ? "Update" : "Turn on";
+    if (s?.missing.length) note.textContent = `Not found on this computer: ${s.missing.join("; ")}.`;
+  };
+  paint(inTauri ? await call("video_support") : null);
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    state.textContent = "downloading…";
+    const version = await call("install_video_support");
+    if (version) { toast(`Video support is on (yt-dlp ${version})`); logLine(`yt-dlp ${version} installed`); }
+    paint(inTauri ? await call("video_support") : null);
+    button.disabled = false;
   });
 }
 
@@ -324,6 +344,7 @@ function openOptions() {
     $("#o-retry", root).value = settings.retries;
     $("#o-dir", root).value = settings.download_dir || "";
     $("#o-screen", root).checked = settings.safety?.enabled ?? true;
+    showVideoSupport(root);
     $("#o-trusted", root).value = (settings.safety?.trusted_hosts || []).join(", ");
     $("#o-scanner", root).value = settings.safety?.scanner?.program || "";
     $("#o-scanner-args", root).value = (settings.safety?.scanner?.args || []).join(" ");

@@ -5,6 +5,31 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
 
 ---
 
+## 2026-12-18 02:10:00 EAT — 0.1.2: YouTube and other video pages
+
+User: research how download websites do it, fix it, and offer MP4 360/720/1080/4K, MP3, WAV, FLAC.
+
+- **How they do it:** yt-dlp + ffmpeg. Since 2025-11 yt-dlp also needs a JavaScript runtime
+  (Deno by default; Node 22+ via `--js-runtimes`) to solve YouTube's signature/`n` challenges
+  (yt-dlp wiki, EJS). A hand-written solver would break every few weeks, so mid drives yt-dlp.
+- **`mid-core/src/site.rs`**: `Tool::find` (managed copy in `<data>/mid/bin`, else PATH and the
+  usual dirs a GUI's PATH lacks), `Tool::probe` (`-J`), `Video::fetch` (`--load-info-json`, into
+  the directory `<dest>.part`), `install` (official release + SHA-256). `Manager::find_source`
+  picks File / Stream / Video: YouTube goes straight to the tool, any other page only after
+  `resolve` found no file (`Error::WebPage`).
+- **Not bundled, off until the user turns it on.** Cookies are not passed on (account risk).
+  YouTube's terms forbid downloading without permission and US courts have let "rolling cipher"
+  DMCA claims proceed (Cordova v. Huneault 2026, Yout v. RIAA 2022); the UI and README say so.
+- **Verified for real** (CC-licensed Blender films): all seven formats via `mid get`; true 4K
+  (3840x2160 AV1, 733 MB); pause leaves no process behind and resume completes; on youtube.com
+  in Chrome 159 and Edge 159 the hover button (real mouse) and the popup both delivered files.
+- YouTube's "not a bot" check appeared twice under test load and cleared by itself: retried
+  after 5 s and 15 s, then explained.
+- NOT verified: Windows and Linux (the stand-in-tool test runs on Linux CI, not Windows);
+  clicking "Turn on" in the app (same host function as `mid video install`).
+
+---
+
 ## 2026-12-17 22:40:00 EAT — 0.1.1: media detection in the extension
 
 User report: "mid is not detecting anything in Edge, even YouTube; no download button on

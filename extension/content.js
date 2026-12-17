@@ -33,9 +33,25 @@
   };
   const ask = (message) => chrome.runtime.sendMessage(message).catch(() => null);
 
-  async function send(url) {
-    const result = await ask({ type: "mid:send", url, referrer: location.href });
+  async function send(url, quality) {
+    const result = await ask({ type: "mid:send", url, referrer: location.href, quality });
     note(result?.ok ? "Sent to mid ✓" : `mid: ${result?.error || "extension was reloaded — refresh the page"}`);
+  }
+
+  const FORMATS = [
+    ["4k", "MP4 · 4K"], ["1080", "MP4 · 1080p"], ["720", "MP4 · 720p"], ["360", "MP4 · 360p"],
+    ["mp3", "MP3 · sound only"], ["wav", "WAV · sound only"], ["flac", "FLAC · sound only"],
+  ];
+
+  /** List `choices` ({ label, title?, pick }) under the button. */
+  function rows(choices) {
+    list.replaceChildren(...choices.map(({ label, title, pick }) => {
+      const row = document.createElement("button");
+      row.textContent = label;
+      row.title = title || "";
+      row.addEventListener("click", (event) => event.isTrusted && pick());
+      return row;
+    }));
   }
 
   async function choose() {
@@ -44,26 +60,20 @@
       const src = player.currentSrc || player.src || "";
       return /^https?:/i.test(src) ? send(src) : note("This picture is embedded in the page and has no address to download.");
     }
-    const state = (await ask({ type: "mid:list" })) || { items: [], unsupported: false };
+    const state = (await ask({ type: "mid:list" })) || { items: [], videoPage: false };
     const items = [...state.items];
     // The element's own address counts too when it is a plain file (not a blob: player).
     const own = player?.currentSrc || "";
     if (/^https?:/i.test(own) && !items.some((item) => item.url === own)) {
       items.unshift({ url: own, kind: player.tagName === "AUDIO" ? "audio" : "video", name: own.split("/").pop().split("?")[0], bytes: null });
     }
-    if (items.length === 1) return send(items[0].url);
-    if (!items.length) {
-      return note(state.unsupported
-        ? "This site streams signed, split audio and video chunks. mid cannot download it."
-        : "Nothing downloadable seen yet — start playback, then try again.");
+    if (!items.length && state.videoPage) {
+      // No file behind this player (YouTube): mid works from the page's address.
+      return rows(FORMATS.map(([quality, label]) => ({ label, pick: () => send(location.href, quality) })));
     }
-    list.replaceChildren(...items.map((item) => {
-      const row = document.createElement("button");
-      row.textContent = `${item.kind} · ${item.name}${size(item.bytes)}`;
-      row.title = item.url;
-      row.addEventListener("click", (event) => event.isTrusted && send(item.url));
-      return row;
-    }));
+    if (items.length === 1) return send(items[0].url);
+    if (!items.length) return note("Nothing downloadable seen yet — start playback, then try again.");
+    rows(items.map((item) => ({ label: `${item.kind} · ${item.name}${size(item.bytes)}`, title: item.url, pick: () => send(item.url) })));
   }
   main.addEventListener("click", (event) => {
     event.stopPropagation();

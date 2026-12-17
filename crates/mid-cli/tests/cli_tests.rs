@@ -311,3 +311,44 @@ fn daemon_honours_sigterm_during_a_handover() {
         "a requested stop is a clean exit"
     );
 }
+
+/// `mid get` never resumes into, or deletes, a `.part` folder that is not its own attempt.
+#[cfg(unix)]
+#[test]
+fn get_leaves_a_folder_that_is_not_its_own_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let bin = data.path().join("mid/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    // A stand-in yt-dlp: one video called "clip"; fetching writes the file where it runs.
+    let tool = bin.join("yt-dlp");
+    std::fs::write(&tool, "#!/bin/sh\ncase \"$*\" in *\" -J \"*) echo '{\"title\":\"clip\",\"ext\":\"mp4\"}';; *) printf video > media.mp4;; esac\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Someone's own folder happens to have the working name.
+    let theirs = out.path().join("clip.mp4.part");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(theirs.join("thesis.txt"), "keep me").unwrap();
+    let get = || {
+        run(mid(data.path())
+            .args(["get", "https://youtu.be/x", "-d"])
+            .arg(out.path()))
+    };
+    let (code, text) = get();
+    assert_ne!(code, 0, "{text}");
+    assert!(text.contains("is in the way"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(theirs.join("thesis.txt")).unwrap(),
+        "keep me"
+    );
+
+    // With it out of the way the download works, and its own working folder is cleaned up.
+    std::fs::remove_dir_all(&theirs).unwrap();
+    let (code, text) = get();
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        std::fs::read(out.path().join("clip.mp4")).unwrap(),
+        b"video"
+    );
+    assert!(!theirs.exists());
+}

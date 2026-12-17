@@ -171,8 +171,8 @@ test("media is recognised by type and address; page furniture and stream pieces 
   // Sound clips are smaller than videos and still worth offering.
   assert.equal(kind("https://cdn.example/effect.mp3", "audio/mpeg", 90_000), "audio");
   assert.equal(kind("https://cdn.example/click.mp3", "audio/mpeg", 9_000), null);
-  // Signed, split audio/video chunks cannot be turned into a file by mid.
-  assert.equal(kind("https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1&itag=248", "video/webm"), "unsupported");
+  // Signed, split audio/video chunks: the page's address is the download, not the chunk.
+  assert.equal(kind("https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1&itag=248", "video/webm"), "page");
 });
 
 test("media a page loads is listed for its tab and counted on the badge", async () => {
@@ -192,7 +192,7 @@ test("media a page loads is listed for its tab and counted on the badge", async 
       { url: "https://cdn.example/live/index.m3u8", kind: "stream", name: "index.m3u8", bytes: null },
       { url: "https://cdn.example/movie.mp4", kind: "video", name: "movie.mp4", bytes: 7340032 },
     ],
-    unsupported: false,
+    videoPage: false,
   });
   // The content script does not know its tab id; the sender's tab is used.
   assert.equal((await ask({ type: "mid:list" }, { tab: { id: 9 } })).items[0].kind, "audio");
@@ -213,19 +213,32 @@ test("windows of one file (bytestart/byteend in the address) are listed once, as
   ]);
 });
 
-test("navigating a tab forgets the previous page's media; adaptive players are flagged", async () => {
+test("navigating a tab forgets the previous page's media; a YouTube-style player offers the page itself", async () => {
   const { respond, ask, log, chrome } = loadWorker();
   respond(5, "https://cdn.example/movie.mp4", { "Content-Type": "video/mp4", "Content-Length": "7340032" });
   await settle();
   respond(5, "https://www.youtube.com/watch?v=x", { "Content-Type": "text/html" }, "main_frame");
   respond(5, "https://rr1---sn-x.googlevideo.com/videoplayback?itag=248&range=0-99", { "Content-Type": "video/webm" }, "xmlhttprequest");
   await settle();
-  assert.deepEqual(await ask({ type: "mid:list", tabId: 5 }), { items: [], unsupported: true });
-  assert.equal(log.tabBadge[5], "");
+  assert.deepEqual(await ask({ type: "mid:list", tabId: 5 }), { items: [], videoPage: true });
+  assert.equal(log.tabBadge[5], "1", "the video page itself counts as one thing to download");
 
   chrome.tabs.onRemoved.fire(5);
   await settle();
-  assert.deepEqual(await ask({ type: "mid:list", tabId: 5 }), { items: [], unsupported: false });
+  assert.deepEqual(await ask({ type: "mid:list", tabId: 5 }), { items: [], videoPage: false });
+});
+
+test("the chosen format goes to mid, and every place offers the same formats", async () => {
+  const { ask, log } = loadWorker();
+  await ask({ type: "mid:send", url: "https://www.youtube.com/watch?v=x", quality: "mp3" });
+  assert.equal(log.native[0].message.quality, "mp3");
+  // The popup, the on-page button, the app and the engine must not drift apart.
+  const wanted = ["360", "720", "1080", "4k", "mp3", "wav", "flac"].sort();
+  const values = (text, pattern) => [...text.matchAll(pattern)].map((m) => m[1]).sort();
+  assert.deepEqual(values(read("extension/popup.html"), /<option value="([^"]+)"/g), wanted);
+  assert.deepEqual(values(read("extension/content.js"), /\["(\w+)", "(?:MP4|MP3|WAV|FLAC) · /g), wanted);
+  assert.deepEqual(values(read("index.html").match(/id="m-quality">(.*?)<\/select>/s)[1], /<option value="([^"]+)"/g), wanted);
+  assert.deepEqual(values(read("crates/mid-core/src/site.rs").match(/pub enum Quality \{(.*?)\n\}/s)[1], /rename = "([^"]+)"/g), wanted);
 });
 
 test("a capture tells mid what the browser would send: its identity and its cookies for that site", async () => {

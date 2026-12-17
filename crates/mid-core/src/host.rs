@@ -14,6 +14,7 @@ use crate::manager::{DownloadId, DownloadStatus, Manager, ManagerEvent};
 use crate::nmh::{CaptureRequest, HostMessage, HostReply};
 use crate::queue::Queue;
 use crate::ratelimit::RateLimiter;
+use crate::site::{is_video_site, Quality, NOT_INSTALLED};
 use crate::store::{store_path, Settings, Store, STORE_VERSION};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -80,6 +81,7 @@ impl Host {
         let manager = Manager::new(downloader, settings.max_concurrent.max(1));
         manager.set_retries(settings.retries);
         manager.set_safety(settings.safety.clone());
+        manager.set_data_dir(data_dir);
         manager.import(store.downloads);
 
         let host = Arc::new(Host {
@@ -157,8 +159,16 @@ impl Host {
         dir: Option<PathBuf>,
         connections: Option<u32>,
         filename: Option<String>,
+        quality: Quality,
     ) -> DownloadId {
-        self.add_from_browser(url, dir, connections, filename, BrowserContext::default())
+        self.add_from_browser(
+            url,
+            dir,
+            connections,
+            filename,
+            quality,
+            BrowserContext::default(),
+        )
     }
 
     /// [`add`](Self::add) for a download a browser handed over.
@@ -168,6 +178,7 @@ impl Host {
         dir: Option<PathBuf>,
         connections: Option<u32>,
         filename: Option<String>,
+        quality: Quality,
         origin: BrowserContext,
     ) -> DownloadId {
         let opts = DownloadOptions {
@@ -177,11 +188,17 @@ impl Host {
             output_dir: dir.unwrap_or_else(|| self.default_dir()),
             filename,
             overwrite: true,
+            quality,
             ..Default::default() // the manager applies its safety policy
         };
         let id = self.manager.add_from_browser(url, opts, origin);
         self.save();
         id
+    }
+
+    /// Turn video support on, or update it; returns the installed version.
+    pub async fn install_video_support(&self) -> Result<String> {
+        crate::site::install(self.manager.downloader(), &self.data_dir).await
     }
 
     /// Replace the settings. Speed limit, retries and the safety policy apply immediately.
@@ -205,6 +222,10 @@ impl Host {
         if !matches!(scheme.as_deref(), Some("http" | "https" | "ftp")) {
             return HostReply::error("only http, https and ftp URLs can be downloaded");
         }
+        // Say so now, where the user is looking, rather than in a failed download later.
+        if is_video_site(&req.url) && self.manager.video_tool().is_none() {
+            return HostReply::error(NOT_INSTALLED);
+        }
         let origin = BrowserContext {
             referrer: req.referrer.clone(),
             user_agent: req.user_agent.clone(),
@@ -217,7 +238,7 @@ impl Host {
         }
         let filename = req.filename.as_deref().map(sanitize_filename);
         tracing::info!(target: "mid_core::host", url = %req.url, "captured download");
-        let id = self.add_from_browser(req.url, None, None, filename, origin);
+        let id = self.add_from_browser(req.url, None, None, filename, req.quality, origin);
         HostReply::ok(format!("queued #{id}"))
     }
 

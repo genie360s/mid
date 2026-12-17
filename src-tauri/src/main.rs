@@ -11,6 +11,7 @@ use mid_core::detect::ResourceKind;
 use mid_core::host::{Host, Stop};
 use mid_core::manager::{DownloadEntry, DownloadId, ManagerEvent};
 use mid_core::queue::Queue;
+use mid_core::site::{is_video_site, Quality, NOT_INSTALLED};
 use mid_core::store::Settings;
 use serde::Serialize;
 use tauri::{Emitter, State};
@@ -39,6 +40,22 @@ struct CategoryDto {
 #[tauri::command]
 async fn probe(host: App<'_>, url: String) -> Result<ProbeDto, String> {
     let dl = host.manager.downloader().clone();
+    if is_video_site(&url) {
+        let tool = host.manager.video_tool().ok_or(NOT_INSTALLED)?;
+        let video = tool
+            .probe(&url, Quality::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(ProbeDto {
+            final_url: url,
+            filename: video.filename,
+            content_type: None,
+            size: video.size,
+            resumable: true,
+            kind: "video page",
+            downloadable: true,
+        });
+    }
     let info = dl.probe(&url).await.map_err(|e| e.to_string())?;
     Ok(ProbeDto {
         kind: match info.kind {
@@ -63,8 +80,15 @@ fn add_download(
     dir: Option<String>,
     connections: Option<u32>,
     filename: Option<String>,
+    quality: Option<Quality>,
 ) -> DownloadId {
-    host.add(url, dir.map(PathBuf::from), connections, filename)
+    host.add(
+        url,
+        dir.map(PathBuf::from),
+        connections,
+        filename,
+        quality.unwrap_or_default(),
+    )
 }
 
 #[tauri::command]
@@ -116,6 +140,32 @@ fn stop_all(host: App<'_>) {
 #[tauri::command]
 fn list_downloads(host: App<'_>) -> Vec<DownloadEntry> {
     host.manager.list()
+}
+
+// ---- video sites ----
+
+#[derive(Serialize)]
+struct VideoSupportDto {
+    installed: bool,
+    /// Helpers that are missing, and what is lost without them.
+    missing: Vec<&'static str>,
+}
+
+#[tauri::command]
+fn video_support(host: App<'_>) -> VideoSupportDto {
+    let tool = host.manager.video_tool();
+    VideoSupportDto {
+        installed: tool.is_some(),
+        missing: tool.map(|t| t.missing()).unwrap_or_default(),
+    }
+}
+
+/// Turn video support on, or update it; returns the installed version.
+#[tauri::command]
+async fn install_video_support(host: App<'_>) -> Result<String, String> {
+    host.install_video_support()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ---- settings, queues, categories ----
@@ -265,6 +315,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             probe,
             add_download,
+            video_support,
+            install_video_support,
             pause,
             resume,
             stop,

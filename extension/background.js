@@ -91,8 +91,8 @@ const MEDIA_FILE = /\.(mp4|m4v|webm|mkv|mov|avi|flv|mp3|m4a|aac|ogg|oga|opus|wav
 const STREAM_FILE = /\.(m3u8|mpd)(?:$|[?#])/i;
 // Pieces of a stream, not something to download on their own.
 const SEGMENT = /\.(ts|m4s|cmfv|cmfa|aac\.ts)(?:$|[?#])|^video\/mp2t/i;
-// Players that deliver signed, split audio/video chunks (YouTube and similar). mid has no
-// way to turn those into a file, so they are recognised only to tell the user why.
+// Players that deliver signed, split audio/video chunks (YouTube). The chunks are no use on
+// their own; what mid needs is the address of the page, so the page itself is offered.
 const ADAPTIVE_CHUNKS = /^https?:\/\/[^/]*\.googlevideo\.com\/videoplayback/i;
 // Below these sizes it is page furniture: hover previews, UI sounds.
 const MIN_BYTES = { video: 300 * 1024, audio: 60 * 1024 };
@@ -100,11 +100,11 @@ const MAX_PER_TAB = 40;
 
 /**
  * Decide whether a response is media worth offering. Returns `{ kind }` with kind
- * "stream" | "video" | "audio", `{ kind: "unsupported" }` for adaptive chunk players, or null.
+ * "stream" | "video" | "audio", `{ kind: "page" }` when the page's own address is the download, or null.
  */
 function classify(url, contentType, bytes) {
   if (!FETCHABLE.test(url)) return null;
-  if (ADAPTIVE_CHUNKS.test(url)) return { kind: "unsupported" };
+  if (ADAPTIVE_CHUNKS.test(url)) return { kind: "page" };
   const type = (contentType || "").toLowerCase();
   if (STREAM_TYPES.test(type) || STREAM_FILE.test(url)) return { kind: "stream" };
   if (SEGMENT.test(url) || SEGMENT.test(type)) return null;
@@ -127,7 +127,7 @@ function nameOf(url) {
 
 const tabKey = (tabId) => `tab:${tabId}`;
 // The worker is stopped when idle, so what was found lives in session storage, not in memory.
-const loadTab = (tabId) => chrome.storage.session.get(tabKey(tabId)).then((all) => all[tabKey(tabId)] || { items: [], unsupported: false });
+const loadTab = (tabId) => chrome.storage.session.get(tabKey(tabId)).then((all) => all[tabKey(tabId)] || { items: [], videoPage: false });
 // Responses arrive in bursts; apply updates one after another so none overwrites another.
 let queue = Promise.resolve();
 function updateTab(tabId, change) {
@@ -136,7 +136,7 @@ function updateTab(tabId, change) {
     change(state);
     await chrome.storage.session.set({ [tabKey(tabId)]: state });
     chrome.action.setBadgeBackgroundColor({ tabId, color: "#2dd4bf" });
-    chrome.action.setBadgeText({ tabId, text: state.items.length ? String(state.items.length) : "" });
+    chrome.action.setBadgeText({ tabId, text: String(state.items.length + (state.videoPage ? 1 : 0) || "") });
   }).catch(() => {}); // the tab may already be gone
   return queue;
 }
@@ -145,7 +145,7 @@ function onResponse(details) {
   if (details.tabId < 0) return;
   if (details.type === "main_frame") {
     // A new page in this tab: forget what the previous one loaded.
-    updateTab(details.tabId, (state) => Object.assign(state, { items: [], unsupported: false }));
+    updateTab(details.tabId, (state) => Object.assign(state, { items: [], videoPage: false }));
     return;
   }
   const header = (name) => (details.responseHeaders || []).find((h) => h.name.toLowerCase() === name)?.value;
@@ -159,7 +159,7 @@ function onResponse(details) {
   const url = details.url.replace(/([?&])(bytestart|byteend)=\d+/g, "$1").replace(/[?&]+$/, "").replace(/\?&+/, "?").replace(/&&+/g, "&");
   const windowed = url !== details.url;
   updateTab(details.tabId, (state) => {
-    if (found.kind === "unsupported") return void (state.unsupported = true);
+    if (found.kind === "page") return void (state.videoPage = true);
     if (state.items.some((item) => item.url === url)) return;
     // A window's size says nothing about the whole file.
     state.items.push({ url, kind: found.kind, name: nameOf(url), bytes: windowed ? null : bytes });
@@ -178,7 +178,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === "mid:list") {
     loadTab(tabId).then(respond);
   } else if (message.type === "mid:send") {
-    sendToMid({ url: message.url, referrer: message.referrer }).then(respond);
+    sendToMid({ url: message.url, referrer: message.referrer, quality: message.quality }).then(respond);
   } else if (message.type === "mid:move") {
     // "Move to mid" in the popup, for a download the browser is already running.
     chrome.downloads.search({ id: message.id }).then(([item]) =>
