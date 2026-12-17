@@ -9,7 +9,7 @@
 
 use crate::category::{category_of, Category};
 use crate::control::Control;
-use crate::detect;
+use crate::detect::{self, MediaKindSer, ResourceKind};
 use crate::download::{DownloadOptions, Downloader, Progress};
 use crate::error::{Error, Result};
 use crate::safety;
@@ -572,8 +572,19 @@ impl Manager {
                 }
                 // First run of this entry: claim a name of its own, so it never writes over an
                 // existing file or shares a `.part`. The name is recorded, so a resume reuses it.
+                // A stream manifest (HLS/DASH) is not the download — the media it describes is.
+                let stream_ext = match info.kind {
+                    ResourceKind::Media(MediaKindSer::Hls) => Some("ts"),
+                    ResourceKind::Media(MediaKindSer::Dash) => Some("mp4"),
+                    _ => None,
+                };
                 if !inner.entries.lock().unwrap().get(&id).is_some_and(|e| e.named) {
-                    let wanted = opts.filename.clone().unwrap_or_else(|| info.filename.clone());
+                    let mut wanted = opts.filename.clone().unwrap_or_else(|| info.filename.clone());
+                    if let Some(ext) = stream_ext {
+                        // `index.m3u8` is saved as `index.ts`, the assembled stream.
+                        let stem = wanted.rsplit_once('.').map_or(wanted.as_str(), |(stem, _)| stem);
+                        wanted = format!("{stem}.{ext}");
+                    }
                     opts.filename = Some(inner.pin_free_name(id, &opts.output_dir, &wanted));
                 }
 
@@ -585,9 +596,21 @@ impl Manager {
                     e.error = None;
                 });
 
-                let r = downloader
-                    .download_info_controlled(&info, &opts, Some(cb.clone()), Some(control.clone()))
-                    .await;
+                let r = if stream_ext.is_some() {
+                    let name = opts.filename.as_deref().unwrap_or(&info.filename);
+                    let dest = opts.output_dir.join(name);
+                    // A retry starts the assembly over; clear this entry's own earlier attempt.
+                    let _ = tokio::fs::remove_file(format!("{}.part", dest.display())).await;
+                    // ponytail: the grabber cannot be paused mid-stream; pause takes effect
+                    // only between attempts. Thread `Control` through `media::grab` to fix.
+                    downloader
+                        .grab_media(&info.final_url, &dest, &opts.safety, Some(cb.clone()))
+                        .await
+                } else {
+                    downloader
+                        .download_info_controlled(&info, &opts, Some(cb.clone()), Some(control.clone()))
+                        .await
+                };
                 match r {
                     Err(ref e) if e.is_retryable() && attempt < max_retries => {
                         attempt += 1;

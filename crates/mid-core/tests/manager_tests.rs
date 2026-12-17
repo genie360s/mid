@@ -347,3 +347,47 @@ async fn same_name_downloads_get_distinct_files_and_never_overwrite() {
         "each download kept its own bytes"
     );
 }
+
+/// A captured stream manifest is assembled into one media file, not saved as playlist text.
+#[tokio::test]
+async fn stream_manifest_is_assembled_into_a_media_file() {
+    let server = start(|path| {
+        let (body, content_type): (&[u8], &str) = match path {
+            "/live/index.m3u8" => (
+                b"#EXTM3U\n#EXTINF:2,\nseg1.ts\n#EXTINF:2,\nseg2.ts\n#EXT-X-ENDLIST\n",
+                "application/vnd.apple.mpegurl",
+            ),
+            "/live/seg1.ts" => (b"FIRST-SEGMENT.", "video/mp2t"),
+            "/live/seg2.ts" => (b"SECOND-SEGMENT", "video/mp2t"),
+            _ => return None,
+        };
+        Some(Route {
+            body: Arc::new(body.to_vec()),
+            content_type: content_type.into(),
+            content_disposition: None,
+            etag: None,
+            supports_range: true,
+            throttle: None,
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = Manager::new(Downloader::new().unwrap(), 2);
+    let id = mgr.add(
+        format!("{}/live/index.m3u8", server.base_url()),
+        opts(dir.path()),
+    );
+    let st = wait_status(
+        &mgr,
+        id,
+        &[DownloadStatus::Completed, DownloadStatus::Failed],
+        8000,
+    )
+    .await;
+    assert_eq!(st, DownloadStatus::Completed, "{:?}", mgr.get(id));
+    assert_eq!(mgr.get(id).unwrap().filename, "index.ts");
+    assert_eq!(
+        std::fs::read(dir.path().join("index.ts")).unwrap(),
+        b"FIRST-SEGMENT.SECOND-SEGMENT"
+    );
+    assert!(!dir.path().join("index.m3u8").exists());
+}

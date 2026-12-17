@@ -21,11 +21,13 @@ const event = () => {
  * a reply object, or `{ lastError: "..." }` for a host that could not be reached.
  */
 function loadWorker({ host = { type: "ok", message: "queued #1" }, intercept = false } = {}) {
-  const log = { native: [], menus: [], cancelled: [], erased: [], badge: [], title: [] };
+  const log = { native: [], menus: [], cancelled: [], erased: [], badge: [], title: [], tabBadge: {} };
+  const session = {}; // chrome.storage.session
   const chrome = {
     runtime: {
       lastError: undefined,
       onInstalled: event(),
+      onMessage: event(),
       sendNativeMessage(name, message, callback) {
         // Copy into this realm: objects made inside the vm context have foreign prototypes.
         log.native.push({ name, message: JSON.parse(JSON.stringify(message)) });
@@ -41,8 +43,8 @@ function loadWorker({ host = { type: "ok", message: "queued #1" }, intercept = f
       create: (menu) => log.menus.push(JSON.parse(JSON.stringify(menu))),
     },
     action: {
-      onClicked: event(),
-      setBadgeText: ({ text }) => log.badge.push(text),
+      // A badge set for one tab is that tab's media count; without a tab it is the ok/! flash.
+      setBadgeText: ({ text, tabId }) => (tabId === undefined ? log.badge.push(text) : (log.tabBadge[tabId] = text)),
       setBadgeBackgroundColor() {},
       setTitle: ({ title }) => log.title.push(title),
     },
@@ -51,26 +53,50 @@ function loadWorker({ host = { type: "ok", message: "queued #1" }, intercept = f
       cancel: (id, done) => (log.cancelled.push(id), done()),
       erase: ({ id }) => log.erased.push(id),
     },
-    storage: { sync: { get: (defaults, done) => done({ ...defaults, intercept }) } },
+    storage: {
+      sync: { get: (defaults, done) => done({ ...defaults, intercept }) },
+      session: {
+        get: async (key) => (key in session ? { [key]: JSON.parse(session[key]) } : {}),
+        set: async (entries) => Object.entries(entries).forEach(([k, v]) => (session[k] = JSON.stringify(v))),
+        remove: async (key) => delete session[key],
+      },
+    },
+    webRequest: { onHeadersReceived: event() },
+    tabs: { onRemoved: event() },
   };
-  const context = vm.createContext({ chrome, console: { warn() {}, log() {} }, setTimeout: () => 0 });
+  const context = vm.createContext({ chrome, console: { warn() {}, log() {} }, setTimeout: () => 0, URL });
   vm.runInContext(read("extension/background.js"), context, { filename: "background.js" });
-  return { chrome, log };
+  /** Evaluate an expression inside the worker (its top-level functions are in scope). */
+  const run = (code) => vm.runInContext(code, context);
+  /** A response the page loaded, as webRequest reports it. */
+  const respond = (tabId, url, headers = {}, type = "media") =>
+    chrome.webRequest.onHeadersReceived.fire({
+      tabId, url, type, responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value })),
+    });
+  /** Ask the worker something the way the popup and content script do. */
+  const ask = (message, sender = {}) =>
+    new Promise((resolve) => chrome.runtime.onMessage.fire(message, sender, (reply) => resolve(JSON.parse(JSON.stringify(reply)))));
+  return { chrome, log, run, respond, ask };
 }
 
 /** Let the promise chains behind a fired event settle. */
-const settle = () => new Promise((resolve) => setImmediate(resolve));
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+};
 
 test("manifest is a valid MV3 manifest for Chrome and Edge", () => {
   assert.equal(manifest.manifest_version, 3);
-  // activeTab is what lets the toolbar button read the current tab's URL (granted per click).
-  assert.deepEqual([...manifest.permissions].sort(), ["activeTab", "contextMenus", "downloads", "nativeMessaging", "storage"]);
-  assert.equal(manifest.host_permissions, undefined, "no site access is requested");
-  for (const file of [manifest.background.service_worker, manifest.options_ui.page, "options.js"]) {
+  assert.deepEqual([...manifest.permissions].sort(), ["contextMenus", "downloads", "nativeMessaging", "storage", "webRequest"]);
+  // Seeing media on any page needs access to every page; nothing narrower can detect it.
+  assert.deepEqual(manifest.host_permissions, ["<all_urls>"]);
+  const scripts = manifest.content_scripts.flatMap((entry) => entry.js);
+  for (const file of [manifest.background.service_worker, manifest.options_ui.page, "options.js", manifest.action.default_popup, "popup.js", ...scripts]) {
     assert.ok(existsSync(new URL(`extension/${file}`, root)), `${file} is missing`);
   }
   assert.match(read("extension/options.html"), /<script src="options\.js"><\/script>/);
-  assert.doesNotMatch(read("extension/options.html"), /<script>(?!<)/, "MV3 forbids inline scripts");
+  for (const page of ["options.html", "popup.html"]) {
+    assert.doesNotMatch(read(`extension/${page}`), /<script>(?!<)/, "MV3 forbids inline scripts");
+  }
 });
 
 test("extension id, host name and version agree with the mid binary", () => {
@@ -109,31 +135,81 @@ test("context menu sends the most specific URL with the page as referrer", async
 
 test("URLs mid cannot fetch never reach the host", async () => {
   for (const url of ["blob:https://x/1b2c", "data:text/plain,hi", "chrome://settings", "javascript:alert(1)", "file:///etc/passwd", ""]) {
-    const { chrome, log } = loadWorker();
+    const { chrome, log, ask } = loadWorker();
     chrome.contextMenus.onClicked.fire({ linkUrl: url });
-    chrome.action.onClicked.fire({ url });
+    assert.equal((await ask({ type: "mid:send", url })).ok, false);
     await settle();
     assert.deepEqual(log.native, [], `${url} was sent to the host`);
   }
 });
 
-test("toolbar button sends the tab URL and reports a failure on the badge", async () => {
-  const ok = loadWorker();
-  ok.chrome.action.onClicked.fire({ url: "https://host.example/file.pdf" });
+test("media is recognised by type and address; page furniture and stream pieces are not", () => {
+  const { run } = loadWorker();
+  const kind = (url, type, bytes = 5_000_000) => run(`classify(${JSON.stringify(url)}, ${JSON.stringify(type)}, ${bytes})`)?.kind ?? null;
+  assert.equal(kind("https://cdn.example/clip.bin", "video/mp4"), "video");
+  assert.equal(kind("https://cdn.example/movie.mp4?token=1", "application/octet-stream"), "video");
+  assert.equal(kind("https://cdn.example/song.mp3", "audio/mpeg"), "audio");
+  assert.equal(kind("https://cdn.example/live/index.m3u8", "application/vnd.apple.mpegurl", 900), "stream");
+  assert.equal(kind("https://cdn.example/manifest.mpd?x=1", "application/dash+xml", 2000), "stream");
+  assert.equal(kind("https://cdn.example/playlist", "application/x-mpegURL", 900), "stream");
+  // Not offered: stream segments, tiny clips, ordinary page resources, unfetchable addresses.
+  assert.equal(kind("https://cdn.example/seg-00012.ts", "video/mp2t"), null);
+  assert.equal(kind("https://cdn.example/chunk-7.m4s", "video/mp4"), null);
+  assert.equal(kind("https://cdn.example/hover-preview.mp4", "video/mp4", 80_000), null);
+  assert.equal(kind("https://site.example/app.js", "text/javascript"), null);
+  assert.equal(kind("blob:https://site.example/1f2e", "video/mp4"), null);
+  // Signed, split audio/video chunks cannot be turned into a file by mid.
+  assert.equal(kind("https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1&itag=248", "video/webm"), "unsupported");
+});
+
+test("media a page loads is listed for its tab and counted on the badge", async () => {
+  const { respond, ask, log } = loadWorker();
+  respond(5, "https://cdn.example/movie.mp4", { "Content-Type": "video/mp4", "Content-Range": "bytes 0-999/7340032" });
+  respond(5, "https://cdn.example/movie.mp4", { "Content-Type": "video/mp4", "Content-Length": "7340032" }); // the same file again
+  respond(5, "https://cdn.example/live/index.m3u8", { "content-type": "application/vnd.apple.mpegurl" }, "xmlhttprequest");
+  respond(5, "https://cdn.example/seg1.ts", { "Content-Type": "video/mp2t" }, "xmlhttprequest");
+  respond(5, "https://site.example/style.css", { "Content-Type": "text/css" }, "stylesheet");
+  respond(9, "https://other.example/song.mp3", { "Content-Type": "audio/mpeg", "Content-Length": "4000000" });
+  respond(-1, "https://cdn.example/background.mp4", { "Content-Type": "video/mp4" }); // not from a tab
   await settle();
-  assert.deepEqual(ok.log.native[0].message, { type: "capture", url: "https://host.example/file.pdf" });
+
+  assert.deepEqual(await ask({ type: "mid:list", tabId: 5 }), {
+    items: [
+      { url: "https://cdn.example/movie.mp4", kind: "video", name: "movie.mp4", bytes: 7340032 },
+      { url: "https://cdn.example/live/index.m3u8", kind: "stream", name: "index.m3u8", bytes: null },
+    ],
+    unsupported: false,
+  });
+  // The content script does not know its tab id; the sender's tab is used.
+  assert.equal((await ask({ type: "mid:list" }, { tab: { id: 9 } })).items[0].kind, "audio");
+  assert.deepEqual(log.tabBadge, { 5: "2", 9: "1" });
+  assert.deepEqual((await ask({ type: "mid:list", tabId: 77 })).items, [], "a tab with nothing seen");
+});
+
+test("navigating a tab forgets the previous page's media; adaptive players are flagged", async () => {
+  const { respond, ask, log, chrome } = loadWorker();
+  respond(5, "https://cdn.example/movie.mp4", { "Content-Type": "video/mp4", "Content-Length": "7340032" });
+  await settle();
+  respond(5, "https://www.youtube.com/watch?v=x", { "Content-Type": "text/html" }, "main_frame");
+  respond(5, "https://rr1---sn-x.googlevideo.com/videoplayback?itag=248&range=0-99", { "Content-Type": "video/webm" }, "xmlhttprequest");
+  await settle();
+  assert.deepEqual(await ask({ type: "mid:list", tabId: 5 }), { items: [], unsupported: true });
+  assert.equal(log.tabBadge[5], "");
+
+  chrome.tabs.onRemoved.fire(5);
+  await settle();
+  assert.deepEqual(await ask({ type: "mid:list", tabId: 5 }), { items: [], unsupported: false });
+});
+
+test("the popup and the on-page button download through the worker", async () => {
+  const ok = loadWorker();
+  assert.deepEqual(await ok.ask({ type: "mid:send", url: "https://cdn.example/movie.mp4", referrer: "https://site.example/watch" }), { ok: true });
+  assert.deepEqual(ok.log.native[0].message, { type: "capture", url: "https://cdn.example/movie.mp4", referrer: "https://site.example/watch" });
 
   const down = loadWorker({ host: { type: "error", message: "mid is not running" } });
-  down.chrome.action.onClicked.fire({ url: "https://host.example/file.pdf" });
-  await settle();
-  assert.deepEqual(down.log.badge, ["!"]);
-  assert.deepEqual(down.log.title, ["mid: mid is not running"]);
-
-  const tabless = loadWorker();
-  tabless.chrome.action.onClicked.fire(undefined);
-  tabless.chrome.action.onClicked.fire({});
-  await settle();
-  assert.deepEqual(tabless.log.native, []);
+  assert.deepEqual(await down.ask({ type: "mid:send", url: "https://cdn.example/movie.mp4" }), { ok: false, error: "mid is not running" });
+  // Messages that are not ours are left for other listeners.
+  assert.deepEqual(down.chrome.runtime.onMessage.fire({ type: "something-else" }, {}, () => {}), [false]);
 });
 
 const download = { id: 7, url: "https://a.example/redirect", finalUrl: "https://cdn.example/setup.zip", filename: "setup.zip", referrer: "https://a.example/" };

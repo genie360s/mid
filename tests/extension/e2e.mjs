@@ -98,10 +98,24 @@ function cdp(browser) {
 try {
   // 1. A file server: an attachment to download.
   const payload = Buffer.alloc(200_000, "mid-e2e-");
+  const clip = Buffer.alloc(900_000, "not-really-video-");
   const server = createServer((req, res) => {
     if (req.url.startsWith("/files/")) {
       res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Disposition": "attachment", "Content-Length": payload.length });
       res.end(payload);
+    } else if (req.url.startsWith("/media/clip.mp4")) {
+      // A "video" big enough to count as real media; range requests answered like a CDN does.
+      const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range || "");
+      const start = range ? Number(range[1]) : 0;
+      const end = range && range[2] ? Number(range[2]) : clip.length - 1;
+      res.writeHead(range ? 206 : 200, {
+        "Content-Type": "video/mp4", "Accept-Ranges": "bytes", "Content-Length": end - start + 1,
+        ...(range ? { "Content-Range": `bytes ${start}-${end}/${clip.length}` } : {}),
+      });
+      res.end(clip.subarray(start, end + 1));
+    } else if (req.url.startsWith("/watch")) {
+      res.writeHead(200, { "Content-Type": "text/html" }).end(
+        `<title>mid e2e</title><video id="v" src="/media/clip.mp4" preload="auto" muted style="width:640px;height:360px"></video>`);
     } else {
       res.writeHead(200, { "Content-Type": "text/html" }).end("<title>mid e2e</title>");
     }
@@ -183,6 +197,28 @@ try {
     async () => (await inWorker(`chrome.downloads.search({}).then((items) => items.length)`)) === 0);
   assert.ok(!existsSync(join(browserDownloads, "auto.bin")), "the browser must not keep its own copy");
   console.log("ok  interception → mid took the download over, the browser's copy was cancelled");
+
+  // 8b. Detection: a page with a <video> — the worker lists the file for that tab, the
+  //     on-page button is injected, and the detected item downloads through mid.
+  const { targetId } = await send("Target.createTarget", { url: `${base}/watch` });
+  const page = (await send("Target.attachToTarget", { targetId, flatten: true })).sessionId;
+  const inPage = async (expression) =>
+    (await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, page)).result.value;
+  const found = await until("the worker to detect the video", async () => {
+    const tabs = await inWorker(`chrome.tabs.query({}).then((tabs) => tabs.filter((t) => (t.url || "").endsWith("/watch")).map((t) => t.id))`);
+    if (!tabs.length) return null;
+    const state = await inWorker(`loadTab(${tabs[0]})`);
+    return state.items.length ? { tab: tabs[0], state } : null;
+  });
+  assert.deepEqual(found.state.items.map((item) => [item.kind, item.name, item.bytes]), [["video", "clip.mp4", clip.length]]);
+  assert.equal(await inWorker(`chrome.action.getBadgeText({ tabId: ${found.tab} })`), "1");
+  // Hovering the player brings up the button (the content script runs in the page).
+  await inPage(`document.getElementById("v").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))`);
+  await until("the on-page button", () => inPage(`getComputedStyle(document.getElementById("mid-download-host") || document.body).display === "block"`));
+  assert.deepEqual(await inWorker(`sendToMid({ url: ${JSON.stringify(found.state.items[0].url)}, referrer: "${base}/watch" })`), { ok: true });
+  await until("mid to download clip.mp4", () => existsSync(join(out, "clip.mp4")));
+  assert.ok(readFileSync(join(out, "clip.mp4")).equals(clip), "clip.mp4 is byte-exact");
+  console.log("ok  detection → video listed for its tab, on-page button shown, downloaded byte-exact");
 
   // 9. With mid stopped, the extension reports it and the browser keeps its own download.
   mid("shutdown");

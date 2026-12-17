@@ -133,13 +133,19 @@ in flight at a handover — or at a reboot — resume by themselves.
 1. `mid browser install` (the install script does this).
 2. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, choose
    **Load unpacked** and select the `extension/` folder.
-3. Right-click a link, image, video or audio → **Download with mid**, or click the toolbar
-   button. Turn on *intercept downloads* in the extension's options to hand every browser
-   download to mid.
+3. Browse. When a page loads a video, audio file or an HLS/DASH stream, the toolbar icon shows
+   a count; click it for the list, or hover the player and press **Download with mid**.
+   Right-click → **Download with mid** works on any link, and *intercept downloads* (in the
+   extension's options) hands every browser download to mid.
 
-The extension asks for no site access. A browser download is only cancelled *after* mid has
-accepted it, so nothing is lost if mid is not running. Details:
-[`extension/README.md`](./extension/README.md).
+To notice media the extension has to see the responses of every page you visit, so it asks
+for access to all sites; it looks at headers only and sends nothing anywhere except the
+address you choose to download, to mid on your own machine. A browser download is only
+cancelled *after* mid has accepted it, so nothing is lost if mid is not running.
+
+**What it cannot download:** sites that deliver signed, split audio and video chunks —
+YouTube is the best-known — and DRM-protected streams. mid says so on those pages instead of
+offering a broken file. Details: [`extension/README.md`](./extension/README.md).
 
 ## Testing
 
@@ -156,8 +162,9 @@ node tests/extension/e2e.mjs      # the extension in a real Chrome/Edge against 
   resume, quarantine/accept, and daemon handover.
 - **CLI** — the real `mid` binary: `get`, `scan`, `accept`, the daemon's whole lifecycle and
   the native-messaging bridge.
-- **Extension** — unit tests against a mocked `chrome` API, plus an end-to-end run that drives
-  a real browser over the DevTools protocol.
+- **Extension** — unit tests against a mocked `chrome` API (detection rules, per-tab lists,
+  every capture path), plus an end-to-end run that drives a real browser over the DevTools
+  protocol: a page with a video is detected, the on-page button appears, and the file arrives.
 - **CI** — all of the above on Linux, macOS and Windows; the extension end-to-end in both
   Chrome and Edge; the desktop app compiled and linted on all three.
 

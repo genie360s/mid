@@ -1,8 +1,19 @@
 # mid browser extension
 
-A Manifest V3 extension for Chrome, Edge, Chromium and Brave. It adds **Download with mid**
-to the context menu and a toolbar button, and can optionally hand every browser download to
-mid.
+A Manifest V3 extension for Chrome, Edge, Chromium and Brave.
+
+- **Detects media.** Videos, audio files and HLS/DASH streams a page loads are counted on the
+  toolbar icon and listed in its popup, each with a Download button.
+- **On-page button.** Hover a video or audio player and press **Download with mid**.
+- **Right-click → Download with mid** on any link, image, video or audio.
+- **Optional interception** hands every browser download to mid.
+
+| File | Role |
+|---|---|
+| `background.js` | service worker: detection (`classify`, per-tab lists), context menu, interception, the bridge to mid |
+| `content.js` | the on-page button (closed shadow root; only real user clicks count) |
+| `popup.html/js` | the toolbar popup |
+| `options.html/js` | the interception toggle |
 
 ## How a download reaches mid
 
@@ -31,19 +42,28 @@ may not read those folders, and a host launched from one hangs behind a permissi
 
 ## Behaviour worth knowing
 
-- **No site access** is requested: permissions are `activeTab` (the toolbar button reads the current
-  tab's URL when clicked), `downloads`, `contextMenus`, `storage`, `nativeMessaging`. Consequently mid fetches with its own connection — a download that needs
-  the page's login cookies will not work through mid yet.
-- Only `http`, `https` and `ftp` URLs are offered to mid (`blob:` and `data:` URLs exist only
-  inside the page).
+- **"Service worker (Inactive)"** on the extensions page is normal: the browser stops the
+  worker when idle and restarts it on the next event. What it found is kept in session storage.
+- **Site access:** detection needs `<all_urls>` and `webRequest`. Response *headers* are
+  inspected to recognise media; nothing is read from pages and nothing is sent anywhere except
+  the address you choose, to mid on this machine.
+- **Not downloadable:** players that fetch signed, split audio/video chunks (YouTube and
+  similar) and DRM-protected streams. The popup says so instead of offering a broken file.
+  Tiny clips (under 300 KB) and stream segments are ignored on purpose.
+- A captured **stream** (`.m3u8` / `.mpd`) is assembled by mid into one file (`.ts` / `.mp4`).
+  Separate audio and video tracks are not joined; encrypted streams are refused.
+- mid fetches with its own connection, so a download that needs the page's login cookies will
+  not work through mid yet.
+- Only `http`, `https` and `ftp` addresses are offered to mid.
 - With interception on, the browser's own download is cancelled **only after** mid accepted
   it. If mid is not running, the browser just carries on.
-- The toolbar badge shows `ok` or `!` for a few seconds; hover it for the error.
 
 ## Tests
 
 - `node --test tests/extension/unit.test.mjs` — the worker and options page against a mocked
-  `chrome` API (manifest validity, ID/host/version agreement with the binary, every capture
-  path, and that a download is never cancelled unless mid accepted it).
+  `chrome` API (manifest validity, ID/host/version agreement with the binary, the detection
+  rules, per-tab lists and badge, every capture path, and that a download is never cancelled
+  unless mid accepted it).
 - `node tests/extension/e2e.mjs` — a real Chrome or Edge, the real `mid` binary and a real
-  daemon: capture, interception, and the fallback when mid is stopped.
+  daemon: capture, interception, a page with a video (detected, button shown, downloaded), and
+  the fallback when mid is stopped.

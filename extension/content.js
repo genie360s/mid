@@ -1,0 +1,93 @@
+// mid — on-page "Download with mid" button (runs in every page and frame).
+//
+// A small button is shown over a video or audio player while the pointer is on it. Clicking
+// it asks the service worker what media this tab has loaded and sends the choice to mid. All
+// UI lives in a shadow root so page styles cannot change it and it cannot change the page.
+(() => {
+  if (window.__midButton) return;
+  window.__midButton = true;
+
+  const host = document.createElement("div");
+  host.id = "mid-download-host";
+  host.style.cssText = "position:fixed;z-index:2147483647;top:0;left:0;display:none";
+  // Closed, and clicks must be real (isTrusted): the page itself must not be able to press
+  // the button and make mid download something the user never asked for.
+  const root = host.attachShadow({ mode: "closed" });
+  root.innerHTML = `<style>
+    .box{font:12px/1.3 ui-monospace,Menlo,monospace;color:#e7e9ec;background:#131519;border:1px solid #2dd4bf;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.5);min-width:150px;max-width:320px;overflow:hidden}
+    button{all:unset;display:block;box-sizing:border-box;width:100%;padding:6px 10px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    button:hover{background:#1a1d23}
+    .main{color:#0b0c0e;background:linear-gradient(135deg,#5eead4,#2dd4bf);font-weight:600}
+    .main:hover{background:#5eead4}
+    .note{padding:6px 10px;color:#868d99;white-space:normal}
+  </style><div class="box"><button class="main">⬇ Download with mid</button><div class="list"></div></div>`;
+  const main = root.querySelector(".main");
+  const list = root.querySelector(".list");
+  let player = null;
+  let hideTimer = 0;
+
+  const size = (bytes) => (bytes ? ` · ${(bytes / 1048576).toFixed(1)} MB` : "");
+  const note = (text) => {
+    list.replaceChildren(Object.assign(document.createElement("div"), { className: "note", textContent: text }));
+  };
+  const ask = (message) => chrome.runtime.sendMessage(message).catch(() => null);
+
+  async function send(url) {
+    const result = await ask({ type: "mid:send", url, referrer: location.href });
+    note(result?.ok ? "Sent to mid ✓" : `mid: ${result?.error || "extension was reloaded — refresh the page"}`);
+  }
+
+  async function choose() {
+    const state = (await ask({ type: "mid:list" })) || { items: [], unsupported: false };
+    const items = [...state.items];
+    // The element's own address counts too when it is a plain file (not a blob: player).
+    const own = player?.currentSrc || "";
+    if (/^https?:/i.test(own) && !items.some((item) => item.url === own)) {
+      items.unshift({ url: own, kind: player.tagName === "AUDIO" ? "audio" : "video", name: own.split("/").pop().split("?")[0], bytes: null });
+    }
+    if (items.length === 1) return send(items[0].url);
+    if (!items.length) {
+      return note(state.unsupported
+        ? "This site streams signed, split audio and video chunks. mid cannot download it."
+        : "Nothing downloadable seen yet — start playback, then try again.");
+    }
+    list.replaceChildren(...items.map((item) => {
+      const row = document.createElement("button");
+      row.textContent = `${item.kind} · ${item.name}${size(item.bytes)}`;
+      row.title = item.url;
+      row.addEventListener("click", (event) => event.isTrusted && send(item.url));
+      return row;
+    }));
+  }
+  main.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (event.isTrusted) choose();
+  });
+
+  function show(element) {
+    const box = element.getBoundingClientRect();
+    if (box.width < 120 || box.height < 40) return; // too small to be the main player
+    clearTimeout(hideTimer);
+    if (player !== element) list.replaceChildren();
+    player = element;
+    if (!host.isConnected) document.documentElement.append(host);
+    host.style.display = "block";
+    host.style.transform = `translate(${Math.max(4, box.right - 190)}px, ${Math.max(4, box.top + 8)}px)`;
+  }
+  const hideSoon = () => {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => (host.style.display = "none"), 900);
+  };
+  host.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+  host.addEventListener("mouseleave", hideSoon);
+
+  // One pair of listeners for the whole document covers players added later, too.
+  const playerAt = (event) => event.target instanceof Element && event.target.closest("video, audio");
+  document.addEventListener("mouseover", (event) => {
+    const element = playerAt(event);
+    if (element) show(element);
+  }, true);
+  document.addEventListener("mouseout", (event) => {
+    if (playerAt(event)) hideSoon();
+  }, true);
+})();

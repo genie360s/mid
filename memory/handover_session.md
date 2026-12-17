@@ -5,6 +5,29 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
 
 ---
 
+## 2026-12-17 22:40:00 EAT — 0.1.1: media detection in the extension
+
+User report: "mid is not detecting anything in Edge, even YouTube; no download button on
+pages." True — the extension had no detection, only a context menu and interception.
+
+- `extension/background.js`: `classify()` + a `webRequest.onHeadersReceived` listener keep a
+  per-tab list of videos, audio and HLS/DASH manifests in `chrome.storage.session`, with a
+  badge count. `popup.html/js` lists them; `content.js` shows a "Download with mid" button over
+  players (closed shadow root, `isTrusted` clicks only, so a page cannot trigger a download).
+  Permissions are now `webRequest` + `<all_urls>` (the "no site access" claim is gone).
+- Engine: a captured stream manifest is assembled (`Manager` routes `ResourceKind::Media` to
+  `grab_media`, saved as `.ts` / `.mp4`) instead of saving the playlist text.
+- **YouTube is not supported and is reported as such** (signed, split audio/video chunks; mid
+  has no signature handling and no muxer). Pages using such players show an explanation.
+- Verified: 13 extension unit tests; real-browser e2e in Chrome 159 and Edge 159 now includes a
+  page with a `<video>`: detected, badge "1", button shown on hover, file byte-exact.
+- NOT verified: the button's look and placement on real sites (only a test page); the popup
+  was not driven through its UI, only through the same messages it sends.
+- Releases: `v0.1.0` was tagged before this report and its draft is left unpublished;
+  `v0.1.1` is the first published release.
+
+---
+
 ## 2026-12-17 21:25:00 EAT — Single VERSION file; first release
 
 - `VERSION` is the only place the version is written. `scripts/version.mjs` syncs it into

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>mid</title>
+    <style>
+      body { font: 12px/1.4 ui-monospace, Menlo, monospace; color: #e7e9ec; background: #0b0c0e; margin: 0; width: 340px; }
+      header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #242933; }
+      header b { color: #5eead4; font-size: 14px; }
+      header span { color: #868d99; flex: 1; }
+      a { color: #868d99; }
+      ul { list-style: none; margin: 0; padding: 4px 0; max-height: 320px; overflow-y: auto; }
+      li { display: flex; align-items: center; gap: 8px; padding: 6px 12px; }
+      li:hover { background: #131519; }
+      .info { flex: 1; min-width: 0; }
+      .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .meta { color: #868d99; font-size: 11px; }
+      button { font: inherit; color: #0b0c0e; background: #2dd4bf; border: 0; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+      button:disabled { background: #242933; color: #868d99; cursor: default; }
+      .empty, #status { padding: 10px 12px; color: #868d99; }
+      #status:empty { display: none; }
+      footer { padding: 8px 12px; border-top: 1px solid #242933; }
+      footer button { width: 100%; background: #1a1d23; color: #e7e9ec; border: 1px solid #242933; }
+    </style>
+  </head>
+  <body>
+    <header><b>mid</b><span id="count"></span><a href="options.html" target="_blank">options</a></header>
+    <ul id="items"></ul>
+    <div id="status"></div>
+    <footer><button id="page">Download this page's address</button></footer>
+    <script src="popup.js"></script>
+  </body>
+</html>
