@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.1.0 to build the CLI and the desktop app for every platform and attach
+# Push the tag v<VERSION> (e.g. v0.1.0) to build the CLI and the desktop app for every platform and attach
 # them to a draft GitHub release (publish it by hand once the notes are written).
 on:
   push:
@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: The tag must match the VERSION file
+        run: test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |

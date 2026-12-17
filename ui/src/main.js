@@ -513,6 +513,8 @@ $("#speed-limit").addEventListener("change", async (e) => {
   logLine(`speed limit ${rate ? humanSpeed(rate) : "unlimited"}`);
 });
 
+$("#version").textContent = `v${__MID_VERSION__}`; // injected by vite.config.js from VERSION
+
 // ── Boot ──────────────────────────────────────────────────────────────────────
 async function boot() {
   if (inTauri) {

@@ -5,6 +5,24 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
 
 ---
 
+## 2026-12-17 21:25:00 EAT — Single VERSION file; first release
+
+- `VERSION` is the only place the version is written. `scripts/version.mjs` syncs it into
+  `Cargo.toml`, `src-tauri/Cargo.toml`, both `Cargo.lock`s, `package.json`,
+  `package-lock.json` and `extension/manifest.json`; `--check` (run by `install.sh`,
+  `install.ps1`, so by CI) fails on any mismatch. Two copies were removed instead of synced:
+  `tauri.conf.json` no longer has a `version` (Tauri falls back to `src-tauri/Cargo.toml`) and
+  the UI label is injected from `VERSION` by `vite.config.js`.
+- `release.yml` refuses a tag that does not equal `v<VERSION>`.
+- Bundle identifier changed `com.mid.app` → `ai.bsa.mid` (an identifier ending in `.app`
+  clashes with the macOS bundle extension; this also matches the native-host name and the
+  launchd label). mid's own state is under `<data-dir>/mid`, so nothing moved.
+- Verified locally: bump round-trip is byte-exact; `npm run tauri build` produced
+  `mid_0.1.0_aarch64.dmg`; the bundled release app reported 0.1.0 / `ai.bsa.mid`, served IPC
+  and shut down on `mid shutdown`.
+
+---
+
 ## 2026-12-17 20:10:00 EAT — Hardening pass: review fixes, quarantine, daemon, extension tests, scripts, CI
 
 Whole-codebase review + hardening. Everything below was observed this session (commands run,

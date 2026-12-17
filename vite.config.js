@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 
 // mid frontend (Vite). Entry index.html at repo root; build output to ui/dist, which
 // Tauri serves (see src-tauri/tauri.conf.json frontendDist).
 export default defineConfig({
   root: ".",
+  // The UI shows the version from the repo's single VERSION file (see scripts/version.mjs).
+  define: { __MID_VERSION__: JSON.stringify(readFileSync(new URL("./VERSION", import.meta.url), "utf8").trim()) },
   // Tauri expects a fixed dev port and no clearing of the screen.
   clearScreen: false,
   server: {

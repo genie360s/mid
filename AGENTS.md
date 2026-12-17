@@ -45,7 +45,7 @@ without it. CI runs the same script on Linux, macOS and Windows.
 | A CLI command | `crates/mid-cli/src/main.rs` (+ `remote.rs`, `daemon.rs`, `setup.rs`) |
 | A desktop-app command | `src-tauri/src/main.rs`, then `ui/src/main.js` |
 | The extension | `extension/background.js`, tests in `tests/extension/` |
-| Install / CI | `scripts/`, `.github/workflows/` |
+| Install / CI / version | `scripts/`, `.github/workflows/`, `VERSION` |
 
 ## Things that are easy to get wrong
 
@@ -55,7 +55,10 @@ without it. CI runs the same script on Linux, macOS and Windows.
 - `.cargo/config.toml` sets `MID_OS_SCANNERS=0` for everything cargo launches, so `cargo test`
   and `cargo run` skip Defender/ClamAV/Gatekeeper. To try real scanners from source, run the
   built binary directly (`target/debug/mid scan <file>`).
-- The extension ID, the host name and the version appear in more than one file; a unit test
+- The version is written once, in `VERSION`. Never edit it in a manifest: run
+  `node scripts/version.mjs <new>` (or with no argument to re-sync). `--check` runs in the
+  install scripts and fails on any mismatch.
+- The extension ID and the host name appear in more than one file; a unit test
   (`tests/extension/unit.test.mjs`) fails if they drift apart.
 - `research/`, `reference/` and `idman643build20/` are local research material: git-ignored,
   never shipped, never copied from.

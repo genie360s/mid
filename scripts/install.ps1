@@ -47,6 +47,8 @@ if (-not $SkipTests) {
   Step "engine + CLI tests"
   Run cargo test --workspace --locked
   if ($node) {
+    Step "version sync"
+    Run node scripts/version.mjs --check
     Step "browser extension tests"
     Run node --test tests/extension/unit.test.mjs
     Step "UI build"

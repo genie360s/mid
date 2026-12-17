@@ -81,7 +81,7 @@ test("extension id, host name and version agree with the mid binary", () => {
   assert.equal(setup.match(/EXTENSION_ID: &str = "([a-p]{32})"/)[1], id, "setup.rs allows a different extension id");
   const host = read("extension/background.js").match(/const HOST = "([^"]+)"/)[1];
   assert.equal(setup.match(/HOST_NAME: &str = "([^"]+)"/)[1], host);
-  assert.equal(read("Cargo.toml").match(/^version = "([^"]+)"/m)[1], manifest.version);
+  assert.equal(manifest.version, read("VERSION").trim(), "run: node scripts/version.mjs");
 });
 
 test("installing registers the two context menus", () => {

@@ -174,11 +174,27 @@ src-tauri         desktop app (Tauri v2), a thin shell over the same host the da
 ui/, index.html   frontend (Vite + Tailwind)
 extension/        Chrome/Edge MV3 extension
 tests/extension   extension unit + real-browser tests
-scripts/          install.sh, install.ps1, bench.sh
+scripts/          install.sh, install.ps1, bench.sh, version.mjs
+VERSION           the one place the version number is written
 memory/           living documentation — start with memory/session_start.md
 ```
 
 Contributors and coding agents: read [`AGENTS.md`](./AGENTS.md) first.
+
+## Versioning and releases
+
+`VERSION` is the single source of truth. `scripts/version.mjs` copies it into the Cargo
+manifests and lockfiles, `package.json`, and the extension manifest; the desktop app and the UI
+label pick it up at build time. The install scripts and CI fail if any file disagrees.
+
+```bash
+node scripts/version.mjs 0.2.0     # set the new version everywhere
+git commit -am "mid 0.2.0" && git tag v0.2.0 && git push --follow-tags
+```
+
+Pushing the tag builds the CLI and the desktop installers for Linux, macOS and Windows and
+attaches them to a draft GitHub release. The installers are not code-signed yet, so macOS and
+Windows will warn on first launch.
 
 ## Provenance
 

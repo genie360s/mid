@@ -71,6 +71,8 @@ if [ "$SKIP_TESTS" = 0 ]; then
   step "engine + CLI tests"
   cargo test --workspace --locked
   if [ "$NODE" = 1 ]; then
+    step "version sync"
+    node scripts/version.mjs --check
     step "browser extension tests"
     node --test tests/extension/unit.test.mjs
     step "UI build"
