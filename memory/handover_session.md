@@ -89,11 +89,23 @@ real app had only been screenshotted in a browser preview. Both now exist/are do
   built), `config.rs` proxy/auth settings that nothing can set from a UI, duplicated test
   helpers (~200 lines), the browser-preview demo data in `ui/src/main.js`.
 
-### NOT verified here
-- Anything Windows- or Linux-specific (Defender scan parsing, `Zone.Identifier`, registry
-  registration, systemd unit, `install.ps1`): written from documentation, compiled only by CI.
-- ClamAV detection end to end (not installed on this machine); the EICAR path is untested.
+### CI (first real runs, 2026-12-17)
+- Run 1 (`ea46460`): 8/9 green; the Windows check hung in `daemon_serves_cli_and_browser…`.
+  Cause: the detached daemon inherited the launcher's stdout/stderr pipe on Windows, so any
+  caller capturing `mid daemon --detach` waited for the daemon to exit. Fixed in `daemon.rs`
+  (`release_inherited_stdio`).
+- Run 2 (`a00ebc3`): **9/9 green** — check + install on Linux/macOS/Windows (Windows log shows
+  `install.ps1` through format, clippy, all tests incl. the Windows-only Zone.Identifier test,
+  extension tests, UI build, release build, install, daemon smoke test), extension e2e in
+  Chrome and Edge on Linux, desktop app lint on all three, shellcheck + actionlint.
+
+### Still NOT verified
+- Interactive behaviour on real Windows/Linux desktops: Defender detection parsing (CI
+  compiles and runs the code, but no malware sample is scanned), registry-based browser
+  registration and the Run-key service, the systemd unit. CI installs with `-NoBrowser`.
+- ClamAV detection end to end (not installed here); the EICAR path is untested.
 - `rust-version = 1.75` in `Cargo.toml` is unverified against that toolchain.
+- `release.yml` has never run (needs a `v*` tag); its bundles are unsigned.
 
 ### Research used for the safety feature (primary sources, checked this session)
 Quarantine xattr format/flags (WebKit `QuarantineSPI.h`, verified by running `xattr`/Gatekeeper
