@@ -160,7 +160,7 @@ pub fn register_if_missing(
         .map(|(_, p)| p)
         .collect();
     #[cfg(windows)]
-    let manifests = vec![data_dir.join("mid").join(format!("{HOST_NAME}.json"))];
+    let manifests = [data_dir.join("mid").join(format!("{HOST_NAME}.json"))];
     // A registration works if its manifest names an executable that still exists.
     let works = |path: &PathBuf| {
         std::fs::read(path)

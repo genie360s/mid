@@ -177,9 +177,9 @@ async fn disguised_executable_is_quarantined_until_accepted() {
 async fn in_flight_download_resumes_in_the_next_host() {
     let body = make_body(400_000);
     let served = body.clone();
-    // 2 KiB every 20 ms per connection (~0.8 MB/s over 8): the transfer takes about half a
-    // second, so closing the host 150 ms in always catches it mid-flight.
-    let server = start(move |_| Some(route(served.clone(), "big.bin", Some((2048, 20)))));
+    // 8 KiB every 10 ms (a file this small uses one connection): the transfer takes about
+    // half a second, so closing the host 150 ms in always catches it mid-flight.
+    let server = start(move |_| Some(route(served.clone(), "big.bin", Some((8192, 10)))));
     let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
 
     let (first, info) = open(data.path(), out.path());
