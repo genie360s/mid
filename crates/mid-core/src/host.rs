@@ -1,0 +1,331 @@
+//! The long-running host: one [`Manager`] plus settings, queues, persistence and the loopback
+//! IPC endpoint. The desktop app and the headless `mid daemon` both run exactly this, so the
+//! browser extension and the CLI talk to either one the same way.
+//!
+//! Only one host serves a data directory at a time. A daemon *yields* to the desktop app when
+//! asked ([`HostMessage::Yield`]) and takes over again once the app is gone; the app never
+//! yields. Downloads that were in flight when a host closed are resumed by the next one.
+
+use crate::detect::sanitize_filename;
+use crate::download::{DownloadOptions, Downloader};
+use crate::error::Result;
+use crate::ipc::{self, IpcInfo};
+use crate::manager::{DownloadId, DownloadStatus, Manager, ManagerEvent};
+use crate::nmh::{CaptureRequest, HostMessage, HostReply};
+use crate::queue::Queue;
+use crate::ratelimit::RateLimiter;
+use crate::store::{store_path, Settings, Store, STORE_VERSION};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
+
+/// Why a host was asked to stop serving.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// Quit for good (`mid shutdown`).
+    Shutdown,
+    /// Step aside for the desktop app; come back when it is gone.
+    Yield,
+}
+
+/// Where mid keeps its state: `$MID_DATA_DIR` if set (tests, portable installs), else the
+/// OS app-data directory the caller resolved, else the current directory.
+pub fn data_dir(os_default: Option<PathBuf>) -> PathBuf {
+    std::env::var_os("MID_DATA_DIR")
+        .map(PathBuf::from)
+        .or(os_default)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// A running host. Shared behind an [`Arc`]; all methods take `&self`.
+pub struct Host {
+    pub manager: Manager,
+    pub limiter: Arc<RateLimiter>,
+    pub settings: Mutex<Settings>,
+    pub queues: Mutex<Vec<Queue>>,
+    data_dir: PathBuf,
+    /// Where downloads go when neither the request nor the settings name a directory.
+    fallback_dir: PathBuf,
+    /// Whether this host steps aside when the desktop app asks (true for the daemon).
+    yields: bool,
+    /// Set when closing starts: persisted state is frozen so in-flight downloads keep their
+    /// active status on disk and resume on the next start, and new work is refused.
+    frozen: AtomicBool,
+    /// Set when closing is complete: the IPC thread stops answering.
+    closing: AtomicBool,
+    stop: watch::Sender<Option<Stop>>,
+    ipc: Mutex<Option<IpcInfo>>,
+}
+
+impl Host {
+    /// Load persisted state from `data_dir` and start managing downloads. Must be called from
+    /// within a Tokio runtime (workers and the persistence task are spawned on it).
+    pub fn open(data_dir: &Path, fallback_dir: PathBuf, yields: bool) -> Result<Arc<Host>> {
+        let path = store_path(data_dir);
+        let store = Store::load(&path).unwrap_or_else(|e| {
+            // Keep the unreadable file for the user instead of overwriting it on the next save.
+            let kept = path.with_extension("json.unreadable");
+            let _ = std::fs::rename(&path, &kept);
+            tracing::warn!(target: "mid_core::host", error = %e, kept = %kept.display(), "store unreadable; starting fresh");
+            Store::default()
+        });
+
+        let settings = store.settings;
+        let limiter = RateLimiter::new(settings.speed_limit);
+        let downloader = Downloader::configured(&settings.client)?.with_limiter(limiter.clone());
+        let manager = Manager::new(downloader, settings.max_concurrent.max(1));
+        manager.set_retries(settings.retries);
+        manager.set_safety(settings.safety.clone());
+        manager.import(store.downloads);
+
+        let host = Arc::new(Host {
+            manager,
+            limiter,
+            settings: Mutex::new(settings),
+            queues: Mutex::new(store.queues),
+            data_dir: data_dir.to_path_buf(),
+            fallback_dir,
+            yields,
+            frozen: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            stop: watch::channel(None).0,
+            ipc: Mutex::new(None),
+        });
+
+        // Persist whenever a download settles or disappears. Progress ticks are skipped: the
+        // `.mid` sidecar already tracks byte offsets.
+        let mut events = host.manager.subscribe();
+        let weak = Arc::downgrade(&host);
+        tokio::spawn(async move {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                // "Probing" is included because that is when a download claims its file name,
+                // which must be on disk before a crash can make the next host guess again.
+                let settled = match events.recv().await {
+                    Ok(ManagerEvent::Changed(e)) => {
+                        !e.status.is_active() || e.status == DownloadStatus::Probing
+                    }
+                    Ok(ManagerEvent::Removed(_)) | Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Closed) => break,
+                };
+                match weak.upgrade() {
+                    Some(host) if settled => host.save(),
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        });
+
+        for id in store.interrupted {
+            host.manager.start(id);
+        }
+        Ok(host)
+    }
+
+    /// Persist current state; a failure is logged, never fatal.
+    pub fn save(&self) {
+        if self.frozen.load(Ordering::SeqCst) {
+            return;
+        }
+        let store = Store {
+            version: STORE_VERSION,
+            downloads: self.manager.list(),
+            queues: self.queues.lock().unwrap().clone(),
+            settings: self.settings.lock().unwrap().clone(),
+            interrupted: Vec::new(),
+        };
+        if let Err(e) = store.save(&store_path(&self.data_dir)) {
+            tracing::warn!(target: "mid_core::host", error = %e, "failed to save store");
+        }
+    }
+
+    /// The directory downloads go to by default.
+    pub fn default_dir(&self) -> PathBuf {
+        let configured = self.settings.lock().unwrap().download_dir.clone();
+        configured.unwrap_or_else(|| self.fallback_dir.clone())
+    }
+
+    /// Queue a download, filling unspecified options from the settings.
+    pub fn add(
+        &self,
+        url: String,
+        dir: Option<PathBuf>,
+        connections: Option<u32>,
+        filename: Option<String>,
+    ) -> DownloadId {
+        let opts = DownloadOptions {
+            connections: connections
+                .unwrap_or_else(|| self.settings.lock().unwrap().default_connections)
+                .max(1),
+            output_dir: dir.unwrap_or_else(|| self.default_dir()),
+            filename,
+            overwrite: true,
+            ..Default::default() // the manager applies its safety policy
+        };
+        let id = self.manager.add(url, opts);
+        self.save();
+        id
+    }
+
+    /// Replace the settings. Speed limit, retries and the safety policy apply immediately.
+    // ponytail: tokio's Semaphore cannot shrink, so `max_concurrent` applies on the next start;
+    // rebuild the manager's semaphore if live tuning is ever needed.
+    pub fn apply_settings(&self, settings: Settings) {
+        self.limiter.set_rate(settings.speed_limit);
+        self.manager.set_retries(settings.retries);
+        self.manager.set_safety(settings.safety.clone());
+        *self.settings.lock().unwrap() = settings;
+        self.save();
+    }
+
+    /// A browser or CLI asked for a download. This is a trust boundary: only fetchable URLs
+    /// are accepted and the suggested name is reduced to a bare file name.
+    fn capture(&self, req: CaptureRequest) -> HostReply {
+        let scheme = req
+            .url
+            .split_once("://")
+            .map(|(s, _)| s.to_ascii_lowercase());
+        if !matches!(scheme.as_deref(), Some("http" | "https" | "ftp")) {
+            return HostReply::error("only http, https and ftp URLs can be downloaded");
+        }
+        let filename = req.filename.as_deref().map(sanitize_filename);
+        tracing::info!(target: "mid_core::host", url = %req.url, "captured download");
+        let id = self.add(req.url, None, None, filename);
+        HostReply::ok(format!("queued #{id}"))
+    }
+
+    /// Answer one IPC request.
+    pub fn handle(&self, msg: HostMessage) -> HostReply {
+        let done = |ok: bool, yes: &str, no: String| {
+            self.save();
+            if ok {
+                HostReply::ok(yes)
+            } else {
+                HostReply::error(no)
+            }
+        };
+        match msg {
+            HostMessage::Ping => HostReply::Pong,
+            _ if self.frozen.load(Ordering::SeqCst) => HostReply::error("mid is shutting down"),
+            HostMessage::Capture(req) => self.capture(req),
+            HostMessage::List => HostReply::Downloads {
+                downloads: self.manager.list(),
+            },
+            HostMessage::Pause { id } => done(
+                self.manager.pause(id),
+                "paused",
+                format!("#{id} is not active"),
+            ),
+            HostMessage::Stop { id } => done(
+                self.manager.stop(id),
+                "stopped",
+                format!("#{id} is not active"),
+            ),
+            HostMessage::Resume { id } => done(
+                self.manager.start(id),
+                "resuming",
+                format!("#{id} cannot be resumed"),
+            ),
+            HostMessage::Accept { id, force } => match self.manager.release(id, force) {
+                Ok(path) => HostReply::ok(format!("released to {}", path.display())),
+                Err(e) => HostReply::error(e.to_string()),
+            },
+            HostMessage::Shutdown => {
+                self.stop.send_replace(Some(Stop::Shutdown));
+                HostReply::ok("shutting down")
+            }
+            HostMessage::Yield if self.yields => {
+                self.stop.send_replace(Some(Stop::Yield));
+                HostReply::ok("yielding")
+            }
+            HostMessage::Yield => HostReply::error("the mid desktop app is already running"),
+        }
+    }
+
+    /// Resolves once this host has been asked to stop, with the reason.
+    pub async fn stopped(&self) -> Stop {
+        let mut rx = self.stop.subscribe();
+        loop {
+            if let Some(stop) = *rx.borrow_and_update() {
+                return stop;
+            }
+            if rx.changed().await.is_err() {
+                return Stop::Shutdown;
+            }
+        }
+    }
+
+    /// Bind the loopback IPC endpoint, publish it in `<data-dir>/mid/ipc.json`, and serve
+    /// requests on a background thread until [`close`](Self::close).
+    pub fn serve_ipc(self: &Arc<Self>) -> Result<()> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let info = IpcInfo {
+            port: listener.local_addr()?.port(),
+            token: ipc::gen_token()?,
+        };
+        ipc::write_info(&ipc::ipc_path(&self.data_dir), &info)?;
+        tracing::info!(target: "mid_core::host", port = info.port, "IPC listener ready");
+        *self.ipc.lock().unwrap() = Some(info.clone());
+
+        let host = self.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                if host.closing.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = conn else { continue };
+                // One short-lived thread per request, so a slow or hostile local client can
+                // only hold up itself.
+                let (host, token) = (host.clone(), info.token.clone());
+                std::thread::spawn(move || {
+                    let reply = match ipc::recv(&mut stream, &token) {
+                        Ok(msg) => host.handle(msg),
+                        Err(e) => HostReply::error(e.to_string()),
+                    };
+                    let _ = ipc::reply(&mut stream, &reply);
+                });
+            }
+        });
+        Ok(())
+    }
+
+    /// For the desktop app, before [`open`](Self::open): ask a daemon serving `data_dir` to
+    /// step aside and wait until it has. Returns `false` when the running host will not yield
+    /// (another desktop app) — the caller should exit instead of starting a second host.
+    pub fn take_over(data_dir: &Path) -> bool {
+        let rendezvous = ipc::ipc_path(data_dir);
+        let Ok(info) = ipc::read_info(&rendezvous) else {
+            return true;
+        };
+        match ipc::send(&info, &HostMessage::Yield) {
+            Err(_) => true, // stale rendezvous: nobody is serving
+            Ok(HostReply::Ok { .. }) => {
+                for _ in 0..100 {
+                    if !ipc::is_alive(&rendezvous) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                true
+            }
+            Ok(_) => false,
+        }
+    }
+
+    /// Stop serving: persist state as it is (in-flight downloads stay "active" on disk so the
+    /// next host resumes them), stop the workers, and withdraw the IPC rendezvous.
+    pub async fn close(&self) {
+        self.save();
+        self.frozen.store(true, Ordering::SeqCst);
+        // Keep answering pings until the workers have flushed: the next host must not start
+        // on these files while this one is still writing them.
+        self.manager.shutdown().await;
+        self.closing.store(true, Ordering::SeqCst);
+        if let Some(info) = self.ipc.lock().unwrap().take() {
+            ipc::remove_info(&ipc::ipc_path(&self.data_dir), &info.token);
+            let _ = TcpStream::connect(("127.0.0.1", info.port)); // wake the accept loop
+        }
+    }
+}

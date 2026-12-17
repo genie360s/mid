@@ -1,0 +1,25 @@
+[package]
+name = "mid-core"
+description = "mid download engine: content detection + segmented, resumable downloads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tokio.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+tempfile = "3"

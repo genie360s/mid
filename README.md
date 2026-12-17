@@ -1,0 +1,191 @@
+<div align="center">
+
+# mid
+
+**A fast, honest, segmented download manager.**
+
+Rust engine · desktop app · CLI + background daemon · Chrome & Edge extension · malware quarantine
+
+[![CI](https://github.com/genie360s/mid/actions/workflows/ci.yml/badge.svg)](https://github.com/genie360s/mid/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](./LICENSE)
+
+<a href="./docs/reel.mp4"><img src="./docs/reel.gif" alt="mid downloading four files at once; one disguised executable ends up quarantined" width="800"></a>
+
+<sub>23-second reel recorded from the real app and CLI · <a href="./docs/reel.mp4">full-quality MP4 (260 KB)</a></sub>
+
+</div>
+
+---
+
+**mid** downloads files the way a download manager should: it works out what a URL really
+is, splits the transfer across several connections when the server allows it, resumes safely
+after an interruption, and **does not hand you a file it cannot vouch for** until you say so.
+One Rust engine (`mid-core`) powers a desktop app, a scriptable CLI, a headless background
+daemon, and a Chrome/Edge extension.
+
+## Install
+
+```bash
+git clone https://github.com/genie360s/mid && cd mid
+./scripts/install.sh                                                # macOS / Linux
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1        # Windows
+```
+
+The installer detects your platform, **runs every check** (format, lint, 150+ tests, extension
+tests, UI build), builds an optimized `mid`, installs it (`~/.local/bin`, or
+`%LOCALAPPDATA%\mid\bin`), and registers it with the browsers it finds.
+
+| Flag (`.sh` / `.ps1`) | Effect |
+|---|---|
+| `--check` / `-Check` | run every check and stop — this is what CI runs |
+| `--service` / `-Service` | also start `mid daemon` at every login |
+| `--app` / `-App` | also build the desktop app bundle (`.dmg`, `.msi`, `.deb`, `.AppImage`) |
+| `--skip-tests`, `--no-browser`, `--prefix DIR` | faster / narrower installs |
+
+Requires Rust (stable) and, for the UI and extension tests, Node 20+.
+
+## Features
+
+- **Smart detection** — probes a URL and classifies it (file, HLS/DASH stream, web page),
+  resolving the real filename, size, resumability and validator.
+- **Segmented downloads** — up to 16 concurrent range requests into one pre-sized file.
+- **Work-stealing** — an idle connection takes half of the largest unfinished segment, so one
+  slow link never strands the finish.
+- **Failover and timeouts** — a dropped or silent connection is retried from its exact offset.
+- **Validated resume** — progress lives in a `.mid` sidecar that is checked against the server
+  (size, `ETag`/`Last-Modified`) *and* for internal consistency before it is trusted.
+- **Malware screening + quarantine** — see [Safety](#safety-quarantine-until-you-accept).
+- **Pause / resume / stop**, a global **speed limit**, automatic **retries**, **SHA-256
+  verification**, **FTP** (PASV, `REST` resume), an **HLS/DASH grabber**, and a page
+  **spider** ("download all links").
+- **Never overwrites your files** — a second `report.pdf` becomes `report (1).pdf`.
+- **Background mode** — `mid daemon` serves the browser extension and CLI with no window.
+- **No telemetry.** mid talks only to the servers you download from.
+
+## Safety: quarantine until you accept
+
+Every finished transfer is screened **before** it gets its final name. If mid cannot vouch for
+it, the file is kept as `name.quarantined` and the download ends as *Quarantined* until you
+accept or delete it — the model browsers use for "dangerous download" warnings.
+
+| Layer | What it catches | Verdict |
+|---|---|---|
+| Static inspection | an executable behind a harmless name (`invoice.pdf` that is really a Windows/ELF/Mach-O binary), double extensions (`invoice.pdf.exe`), hidden-extension padding, text-direction tricks | suspicious |
+| Scanners already on the machine | **Microsoft Defender** (Windows), **ClamAV** (any OS where it is installed), **Gatekeeper** signature/notarization for macOS `.dmg`/`.pkg`, plus any scanner you configure in Options | malicious on a detection |
+| The "not sure" rule | a program, installer, script or macro document that **no scanner cleared** | suspicious |
+
+Independently of the verdict, every download is stamped the way browsers stamp theirs (macOS
+`com.apple.quarantine`, Windows `Zone.Identifier`), so the operating system's own protection
+(Gatekeeper/XProtect, SmartScreen, Office Protected View) still runs when you open it.
+
+```text
+$ mid get https://example.com/invoice.pdf.exe
+quarantined: invoice.pdf.exe.quarantined
+  ! double extension hides the real file type
+to keep it:   mid accept "invoice.pdf.exe.quarantined"
+to discard:   delete that file
+```
+
+In the app, held files appear under **Quarantined** with the reasons and a **Keep file**
+button; a file a scanner identified as malware needs a second, explicit confirmation
+(`mid accept --force`). `mid scan <file>` runs the same screen on any file.
+
+mid is not an antivirus: "clean" means nothing objected, not a guarantee. It does not unpack
+archives and does not send file hashes to any reputation service.
+
+## CLI
+
+```text
+mid get <URL> [-c N] [-d DIR] [-o NAME] [--overwrite] [--checksum sha256:HEX] [--no-screen]
+mid probe <URL>                         detect only
+mid grab <URL> [-d DIR] [-o NAME]       assemble an HLS/DASH stream into one file
+mid spider <URL> [--same-host] [--ext mp4,zip] [--download]
+mid verify <FILE> <sha256:HEX>          check a file's SHA-256
+mid scan <FILE>                         screen a file for malware (exit 2 if it would be held)
+mid accept <ID | FILE.quarantined> [--force]
+
+mid daemon [--detach]                   run mid in the background, no window
+mid add <URL> | list | pause <ID> | resume <ID> | stop <ID> | shutdown
+mid browser install|uninstall           register mid with Chrome / Edge / Chromium / Brave
+mid service install|uninstall           start the daemon at login (launchd / systemd / Run key)
+```
+
+`get`, `probe`, `grab`, `spider`, `verify` and `scan` work standalone. `add`, `list`, `pause`,
+`resume`, `stop`, `accept <ID>` and `shutdown` talk to the running host (the desktop app or
+the daemon) over a token-guarded loopback channel. Ctrl-C during `mid get` pauses; rerun to
+resume.
+
+## Background mode
+
+```bash
+mid daemon --detach      # start now
+mid service install      # …and at every login
+mid list                 # it answers the CLI and the browser extension
+mid shutdown
+```
+
+The daemon and the desktop app share one download list and never run at once: opening the app
+makes the daemon step aside, and it takes over again when the app quits. Downloads that were
+in flight at a handover — or at a reboot — resume by themselves.
+
+## Browser extension (Chrome, Edge, Chromium, Brave)
+
+1. `mid browser install` (the install script does this).
+2. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, choose
+   **Load unpacked** and select the `extension/` folder.
+3. Right-click a link, image, video or audio → **Download with mid**, or click the toolbar
+   button. Turn on *intercept downloads* in the extension's options to hand every browser
+   download to mid.
+
+The extension asks for no site access. A browser download is only cancelled *after* mid has
+accepted it, so nothing is lost if mid is not running. Details:
+[`extension/README.md`](./extension/README.md).
+
+## Testing
+
+```bash
+./scripts/install.sh --check      # everything below except the real-browser run
+cargo test --workspace            # engine unit + integration tests, real-binary CLI tests
+node --test tests/extension/unit.test.mjs
+node tests/extension/e2e.mjs      # the extension in a real Chrome/Edge against a real daemon
+./scripts/bench.sh                # performance checks
+```
+
+- **Engine** — in-process HTTP and FTP servers prove byte-exact segmented downloads,
+  work-stealing on uneven links, failover on dropped and stalled connections, validated
+  resume, quarantine/accept, and daemon handover.
+- **CLI** — the real `mid` binary: `get`, `scan`, `accept`, the daemon's whole lifecycle and
+  the native-messaging bridge.
+- **Extension** — unit tests against a mocked `chrome` API, plus an end-to-end run that drives
+  a real browser over the DevTools protocol.
+- **CI** — all of the above on Linux, macOS and Windows; the extension end-to-end in both
+  Chrome and Edge; the desktop app compiled and linted on all three.
+
+Measured on an Apple-silicon laptop over loopback: 2–3 GiB/s through the engine at 1–8
+connections, a 1 GiB file through the `mid` binary in about a second using 8–20 MB of memory
+(independent of file size), and under 2 ms of screening overhead for an ordinary file.
+
+## Project layout
+
+```text
+crates/mid-core   engine library — detection, segments, resume, safety, manager, host, IPC
+crates/mid-cli    the `mid` binary — commands, daemon, machine setup
+src-tauri         desktop app (Tauri v2), a thin shell over the same host the daemon runs
+ui/, index.html   frontend (Vite + Tailwind)
+extension/        Chrome/Edge MV3 extension
+tests/extension   extension unit + real-browser tests
+scripts/          install.sh, install.ps1, bench.sh
+memory/           living documentation — start with memory/session_start.md
+```
+
+Contributors and coding agents: read [`AGENTS.md`](./AGENTS.md) first.
+
+## Provenance
+
+mid's detection and transfer design is informed by static reverse-engineering research into
+Internet Download Manager, kept outside this repository. mid is an independent, clean-room
+implementation and ships none of IDM's code or assets.
+
+## License
+
+[MIT](./LICENSE) © mid contributors

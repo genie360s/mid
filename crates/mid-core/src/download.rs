@@ -1,0 +1,769 @@
+//! The download engine: segmented, concurrent, resumable transfers.
+//!
+//! Strategy (mirrors `research/docs/03`):
+//! - probe the URL ([`crate::detect`]);
+//! - if the server supports ranges and the size is known, split into N segments
+//!   ([`crate::segment`]) and fetch them concurrently, each into its own region of a
+//!   pre-sized `.part` file, persisting progress to a `.mid` sidecar for resume;
+//! - otherwise fall back to a single streaming GET.
+//!
+//! On success the sidecar is removed and the `.part` goes through the safety screen
+//! ([`crate::safety`]): a clean file is renamed to its final name, anything else is held as
+//! `<name>.quarantined` and reported as [`Error::Quarantined`].
+
+use crate::config::{build_headers, ClientConfig};
+use crate::control::Control;
+use crate::detect::{self, ResourceInfo};
+use crate::error::{Error, Result};
+use crate::ratelimit::RateLimiter;
+use crate::resume::DownloadState;
+use crate::safety;
+use crate::segment::{self, Segment};
+use futures_util::StreamExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+
+/// Default and maximum number of concurrent connections per download.
+pub const DEFAULT_CONNECTIONS: u32 = 8;
+pub const MAX_CONNECTIONS: u32 = 16;
+
+/// A progress snapshot handed to the progress callback.
+#[derive(Debug, Clone, Copy)]
+pub struct Progress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub connections: u32,
+}
+
+/// Callback invoked periodically with progress. Must be cheap and thread-safe.
+pub type ProgressCallback = Arc<dyn Fn(Progress) + Send + Sync>;
+
+/// Options controlling a single download.
+#[derive(Debug, Clone)]
+pub struct DownloadOptions {
+    pub connections: u32,
+    pub output_dir: PathBuf,
+    /// Override the detected filename.
+    pub filename: Option<String>,
+    /// Overwrite an existing completed file.
+    pub overwrite: bool,
+    /// How the finished file is screened before it is delivered.
+    pub safety: safety::Policy,
+}
+
+impl Default for DownloadOptions {
+    fn default() -> Self {
+        DownloadOptions {
+            connections: DEFAULT_CONNECTIONS,
+            output_dir: PathBuf::from("."),
+            filename: None,
+            overwrite: false,
+            safety: safety::Policy::default(),
+        }
+    }
+}
+
+/// The engine. Clone-cheap (wraps a `reqwest::Client` and an optional shared speed limiter).
+#[derive(Clone)]
+pub struct Downloader {
+    client: reqwest::Client,
+    limiter: Option<Arc<RateLimiter>>,
+}
+
+impl Downloader {
+    /// Build with a default client (generic user-agent, redirects followed).
+    pub fn new() -> Result<Self> {
+        let client = client_builder()
+            .user_agent(concat!("mid/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Downloader {
+            client,
+            limiter: None,
+        })
+    }
+
+    /// Build a client from a [`ClientConfig`] (proxy, auth, cookies, referrer, headers).
+    pub fn configured(cfg: &ClientConfig) -> Result<Self> {
+        let ua = cfg
+            .user_agent
+            .clone()
+            .unwrap_or_else(|| concat!("mid/", env!("CARGO_PKG_VERSION")).to_string());
+        let mut builder = client_builder()
+            .user_agent(ua)
+            .default_headers(build_headers(cfg)?);
+        if let Some(proxy) = &cfg.proxy {
+            builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+        }
+        Ok(Downloader {
+            client: builder.build()?,
+            limiter: None,
+        })
+    }
+
+    /// Attach a shared speed limiter (returns self for chaining).
+    pub fn with_limiter(mut self, limiter: Arc<RateLimiter>) -> Self {
+        self.limiter = Some(limiter);
+        self
+    }
+
+    /// Probe a URL without downloading.
+    pub async fn probe(&self, url: &str) -> Result<ResourceInfo> {
+        if crate::ftp::is_ftp(url) {
+            return crate::ftp::probe(url).await;
+        }
+        detect::probe(&self.client, url).await
+    }
+
+    /// Spider a web page: fetch its HTML and return the downloadable links it references,
+    /// filtered by `opts` (IDM's "Grabber" / "Download All"). Resolution is relative to the
+    /// page's final URL after redirects.
+    pub async fn grab_page(
+        &self,
+        url: &str,
+        opts: &crate::spider::GrabOptions,
+    ) -> Result<Vec<String>> {
+        let resp = self.client.get(url).send().await?.error_for_status()?;
+        let final_url = resp.url().to_string();
+        let html = crate::media::text_capped(resp, MAX_PAGE_BYTES).await?;
+        let links = crate::spider::find_downloads(&html, &final_url, opts);
+        tracing::info!(target: "mid_core::spider", url = %final_url, found = links.len(), "spidered page");
+        Ok(links)
+    }
+
+    /// Grab a media stream (HLS `.m3u8` / DASH `.mpd`): fetch the manifest, pick a variant if
+    /// needed, then download and concatenate its segments into `dest`. The assembled file is
+    /// screened like any other download. Refuses to replace an existing file.
+    pub async fn grab_media(
+        &self,
+        manifest_url: &str,
+        dest: &Path,
+        policy: &safety::Policy,
+        progress: Option<ProgressCallback>,
+    ) -> Result<PathBuf> {
+        let part = with_suffix(dest, "part");
+        // Stream names repeat (`index.m3u8`, `master.m3u8`): never write over an earlier grab.
+        if let Some(taken) = [dest, part.as_path()].into_iter().find(|p| p.exists()) {
+            return Err(Error::other(format!("{} already exists", taken.display())));
+        }
+        crate::media::grab(&self.client, manifest_url, &part, progress).await?;
+        deliver(&part, dest, manifest_url, policy).await
+    }
+
+    /// Download `url` into `opts.output_dir`, returning the final path.
+    pub async fn download(
+        &self,
+        url: &str,
+        opts: &DownloadOptions,
+        progress: Option<ProgressCallback>,
+    ) -> Result<PathBuf> {
+        self.download_controlled(url, opts, progress, None).await
+    }
+
+    /// Like [`download`](Self::download) but cancellable via a [`Control`] (pause/stop).
+    pub async fn download_controlled(
+        &self,
+        url: &str,
+        opts: &DownloadOptions,
+        progress: Option<ProgressCallback>,
+        control: Option<Arc<Control>>,
+    ) -> Result<PathBuf> {
+        let info = self.probe(url).await?;
+        if control.as_ref().is_some_and(|c| c.is_cancelled()) {
+            return Err(Error::Cancelled);
+        }
+        self.download_info_controlled(&info, opts, progress, control)
+            .await
+    }
+
+    /// Download a resource already probed (used by the CLI after showing detection).
+    pub async fn download_info(
+        &self,
+        info: &ResourceInfo,
+        opts: &DownloadOptions,
+        progress: Option<ProgressCallback>,
+    ) -> Result<PathBuf> {
+        self.download_info_controlled(info, opts, progress, None)
+            .await
+    }
+
+    /// Like [`download_info`](Self::download_info) but cancellable via a [`Control`].
+    pub async fn download_info_controlled(
+        &self,
+        info: &ResourceInfo,
+        opts: &DownloadOptions,
+        progress: Option<ProgressCallback>,
+        control: Option<Arc<Control>>,
+    ) -> Result<PathBuf> {
+        tokio::fs::create_dir_all(&opts.output_dir).await?;
+        let filename = opts
+            .filename
+            .clone()
+            .unwrap_or_else(|| info.filename.clone());
+        let dest = opts.output_dir.join(&filename);
+        let part = with_suffix(&dest, "part");
+        let state_path = with_suffix(&dest, "mid");
+
+        if dest.exists() && !opts.overwrite {
+            return Err(Error::other(format!(
+                "{} already exists (use overwrite)",
+                dest.display()
+            )));
+        }
+
+        let connections = opts.connections.clamp(1, MAX_CONNECTIONS);
+        // One connection still takes the segmented path: it is the one that can resume.
+        let segmented = info.resumable && matches!(info.size, Some(s) if s > 0);
+
+        tracing::info!(
+            target: "mid_core::download",
+            file = %filename,
+            size = info.size.unwrap_or(0),
+            resumable = info.resumable,
+            connections = if segmented { connections } else { 1 },
+            mode = if segmented { "segmented" } else { "single" },
+            "download start"
+        );
+
+        if crate::ftp::is_ftp(&info.final_url) {
+            // FTP: single-stream with REST-based resume (append to the existing .part).
+            let resume_from = tokio::fs::metadata(&part)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0);
+            crate::ftp::download_into(
+                &info.final_url,
+                &part,
+                resume_from,
+                progress.as_ref(),
+                control.as_deref(),
+            )
+            .await?;
+        } else if segmented {
+            let size = info.size.unwrap();
+            self.download_segmented(
+                info,
+                size,
+                connections,
+                &part,
+                &state_path,
+                progress,
+                control,
+            )
+            .await?;
+        } else {
+            // This path rewrites the `.part` from byte 0, so any earlier segmented progress
+            // recorded in the sidecar no longer describes it.
+            let _ = tokio::fs::remove_file(&state_path).await;
+            self.download_single(info, &part, progress, control).await?;
+        }
+
+        // The sidecar goes only after delivery: if the process dies while a scanner is
+        // running, the next start finds a complete `.part` + `.mid` and need not fetch again.
+        let delivered = deliver(&part, &dest, &info.final_url, &opts.safety).await;
+        if matches!(delivered, Ok(_) | Err(Error::Quarantined { .. })) {
+            let _ = tokio::fs::remove_file(&state_path).await;
+        }
+        delivered
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_segmented(
+        &self,
+        info: &ResourceInfo,
+        size: u64,
+        connections: u32,
+        part: &Path,
+        state_path: &Path,
+        progress: Option<ProgressCallback>,
+        control: Option<Arc<Control>>,
+    ) -> Result<()> {
+        // Resume only from a sidecar that matches the remote resource, is internally
+        // consistent, and sits next to a `.part` of the full pre-sized length; else start fresh.
+        let part_len = tokio::fs::metadata(part).await.map(|m| m.len()).ok();
+        let initial: Vec<Segment> = match DownloadState::load(state_path) {
+            Ok(state) if state.matches(info) && state.is_consistent() && part_len == Some(size) => {
+                state.segments
+            }
+            _ => {
+                // Fresh: pre-size the part file so slots can seek into it.
+                let f = tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(part)
+                    .await?;
+                f.set_len(size).await?;
+                segment::plan_segments(size, connections)
+            }
+        };
+
+        // Shared registry of slots. A worker claims an unclaimed slot; when none remain it steals
+        // half of the largest in-flight tail (research doc 03 §2), so a slow link never strands
+        // the finish. The registry grows as steals create new slots.
+        let registry: Arc<Mutex<Vec<Arc<Slot>>>> = Arc::new(Mutex::new(
+            initial
+                .iter()
+                .map(|s| Arc::new(Slot::from_segment(s)))
+                .collect(),
+        ));
+
+        // Background saver + progress ticker.
+        let saver = {
+            let registry = registry.clone();
+            let info = info.clone();
+            let state_path = state_path.to_path_buf();
+            let progress = progress.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_millis(500));
+                loop {
+                    tick.tick().await;
+                    let snapshot = snapshot_slots(&registry);
+                    let done: u64 = snapshot.iter().map(|s| s.downloaded).sum();
+                    if let Some(cb) = &progress {
+                        cb(Progress {
+                            downloaded: done,
+                            total: Some(size),
+                            connections,
+                        });
+                    }
+                    let st = DownloadState::new(&info, size, snapshot);
+                    let _ = st.save(&state_path);
+                }
+            })
+        };
+
+        // A fixed pool of workers, each looping: claim or steal a slot, then download it.
+        let mut workers = Vec::new();
+        for _ in 0..connections.max(1) {
+            let client = self.client.clone();
+            let url = info.final_url.clone();
+            let part = part.to_path_buf();
+            let registry = registry.clone();
+            let control = control.clone();
+            let limiter = self.limiter.clone();
+            workers.push(tokio::spawn(async move {
+                loop {
+                    if control.as_ref().is_some_and(|c| c.is_cancelled()) {
+                        return Ok(());
+                    }
+                    let slot = match claim_or_steal(&registry) {
+                        Some(s) => s,
+                        None => return Ok(()),
+                    };
+                    download_slot(
+                        &client,
+                        &url,
+                        &slot,
+                        &part,
+                        control.as_deref(),
+                        limiter.as_deref(),
+                    )
+                    .await?;
+                }
+            }));
+        }
+
+        let mut result = Ok(());
+        for w in workers {
+            match w.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => result = Err(e),
+                Err(join) => result = Err(Error::other(format!("task panicked: {join}"))),
+            }
+        }
+        // Wait for the saver to actually stop: it and the saves below share one temp file.
+        saver.abort();
+        let _ = saver.await;
+
+        result?;
+
+        // Final progress + state save, then verify completeness.
+        let snapshot = snapshot_slots(&registry);
+        let done: u64 = snapshot.iter().map(|s| s.downloaded).sum();
+        if let Some(cb) = &progress {
+            cb(Progress {
+                downloaded: done,
+                total: Some(size),
+                connections,
+            });
+        }
+        if control.as_ref().is_some_and(|c| c.is_cancelled()) {
+            // Paused/stopped: persist for resume; report as cancellation, not a failure.
+            let st = DownloadState::new(info, size, snapshot);
+            let _ = st.save(state_path);
+            tracing::info!(target: "mid_core::download", done, size, "download cancelled (state saved)");
+            return Err(Error::Cancelled);
+        }
+        if done != size {
+            // Persist so the user can resume; report the shortfall.
+            let st = DownloadState::new(info, size, snapshot);
+            let _ = st.save(state_path);
+            return Err(Error::other(format!(
+                "incomplete: {done}/{size} bytes; rerun to resume"
+            )));
+        }
+        Ok(())
+    }
+
+    async fn download_single(
+        &self,
+        info: &ResourceInfo,
+        part: &Path,
+        progress: Option<ProgressCallback>,
+        control: Option<Arc<Control>>,
+    ) -> Result<()> {
+        let mut file = tokio::fs::File::create(part).await?;
+        let resp = self.client.get(&info.final_url).send().await?;
+        if !resp.status().is_success() {
+            return Err(Error::Status(resp.status().as_u16()));
+        }
+        let total = info.size;
+        let mut downloaded = 0u64;
+        let mut stream = resp.bytes_stream();
+        let mut last = std::time::Instant::now();
+        while let Some(chunk) = next_chunk(&mut stream, control.as_deref()).await {
+            let chunk = chunk?;
+            if let Some(l) = &self.limiter {
+                l.acquire(chunk.len() as u64).await;
+            }
+            file.write_all(&chunk).await?;
+            downloaded += chunk.len() as u64;
+            if let Some(cb) = &progress {
+                if last.elapsed() >= Duration::from_millis(200) {
+                    cb(Progress {
+                        downloaded,
+                        total,
+                        connections: 1,
+                    });
+                    last = std::time::Instant::now();
+                }
+            }
+        }
+        file.flush().await?;
+        // A single stream can't resume (no range support), so cancelling just stops.
+        if control.as_ref().is_some_and(|c| c.is_cancelled()) {
+            return Err(Error::Cancelled);
+        }
+        if let Some(cb) = &progress {
+            cb(Progress {
+                downloaded,
+                total: Some(downloaded),
+                connections: 1,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Hand a fully transferred `part` file over as `dest` — or, if the safety screen will not
+/// vouch for it, hold it as `<dest>.quarantined` and return [`Error::Quarantined`]. The file
+/// never appears under its final name unless it passed.
+async fn deliver(part: &Path, dest: &Path, url: &str, policy: &safety::Policy) -> Result<PathBuf> {
+    if policy.enabled {
+        let name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (file, origin, policy) = (part.to_path_buf(), url.to_string(), policy.clone());
+        // ponytail: the entry stays "downloading" while scanners run; add a scanning phase to
+        // `Progress` if large files make that pause noticeable.
+        let report = tokio::task::spawn_blocking(move || {
+            safety::mark_origin(&file, &origin);
+            safety::screen(&file, &name, &policy)
+        })
+        .await
+        .map_err(|e| Error::other(format!("safety screen panicked: {e}")))?;
+        if report.verdict != safety::Verdict::Clean {
+            let held = safety::quarantine_path(dest);
+            tokio::fs::rename(part, &held).await?;
+            tracing::warn!(target: "mid_core::download", path = %held.display(), verdict = ?report.verdict, reasons = ?report.reasons, "download quarantined");
+            return Err(Error::Quarantined { path: held, report });
+        }
+    }
+    if dest.exists() {
+        tokio::fs::remove_file(dest).await?;
+    }
+    tokio::fs::rename(part, dest).await?;
+    tracing::info!(target: "mid_core::download", path = %dest.display(), "download complete");
+    Ok(dest.to_path_buf())
+}
+
+/// A live download slot: a byte range whose inclusive `end` can shrink when an idle worker
+/// steals its tail. `downloaded` counts bytes written for this slot (relative to `start`).
+struct Slot {
+    start: u64,
+    end: AtomicU64,
+    downloaded: AtomicU64,
+    taken: AtomicBool,
+    index: u32,
+}
+
+impl Slot {
+    fn from_segment(s: &Segment) -> Self {
+        Slot {
+            start: s.start,
+            end: AtomicU64::new(s.end),
+            downloaded: AtomicU64::new(s.downloaded),
+            taken: AtomicBool::new(false),
+            index: s.index,
+        }
+    }
+    fn len(&self) -> u64 {
+        self.end.load(Ordering::Relaxed) - self.start + 1
+    }
+    fn done(&self) -> u64 {
+        self.downloaded.load(Ordering::Relaxed)
+    }
+    fn is_complete(&self) -> bool {
+        self.done() >= self.len()
+    }
+    fn cursor(&self) -> u64 {
+        self.start + self.done()
+    }
+}
+
+/// Snapshot the live registry into resumable [`Segment`]s (for progress + the `.mid` sidecar).
+fn snapshot_slots(registry: &Mutex<Vec<Arc<Slot>>>) -> Vec<Segment> {
+    let reg = registry.lock().unwrap();
+    reg.iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let len = s.len();
+            Segment {
+                index: i as u32,
+                start: s.start,
+                end: s.end.load(Ordering::Relaxed),
+                // Clamp: a slot can briefly overshoot a just-shrunk end; cap for honest accounting.
+                downloaded: s.done().min(len),
+            }
+        })
+        .collect()
+}
+
+/// Claim an unclaimed incomplete slot, or — if none remain — steal half of the largest in-flight
+/// tail, creating a new slot for the stealing worker. Returns `None` when no work is left.
+fn claim_or_steal(registry: &Mutex<Vec<Arc<Slot>>>) -> Option<Arc<Slot>> {
+    let mut reg = registry.lock().unwrap();
+
+    // 1. An unclaimed, incomplete slot.
+    for s in reg.iter() {
+        if !s.taken.load(Ordering::Relaxed) && !s.is_complete() {
+            s.taken.store(true, Ordering::Relaxed);
+            return Some(s.clone());
+        }
+    }
+
+    // 2. Steal half of the largest in-flight tail.
+    let mut victim: Option<usize> = None;
+    let mut best_rem = 0u64;
+    for (i, s) in reg.iter().enumerate() {
+        if s.taken.load(Ordering::Relaxed) && !s.is_complete() {
+            let rem = s.len().saturating_sub(s.done());
+            if rem > best_rem {
+                best_rem = rem;
+                victim = Some(i);
+            }
+        }
+    }
+    let v = victim?;
+    let cursor = reg[v].cursor();
+    let end = reg[v].end.load(Ordering::Relaxed);
+    let new_end = segment::steal_point(cursor, end)?;
+    reg[v].end.store(new_end, Ordering::Relaxed);
+    let victim_index = reg[v].index;
+    let stealer = Arc::new(Slot {
+        start: new_end + 1,
+        end: AtomicU64::new(end),
+        downloaded: AtomicU64::new(0),
+        taken: AtomicBool::new(true),
+        index: reg.len() as u32,
+    });
+    reg.push(stealer.clone());
+    tracing::debug!(
+        target: "mid_core::download",
+        victim = victim_index,
+        from = new_end + 1,
+        to = end,
+        "work-steal: split largest segment"
+    );
+    Some(stealer)
+}
+
+/// Bounded retries for a stalled/dropped slot, resuming from its cursor (IDM's "alternative
+/// connection" failover, research doc 03 §2). Only transient network errors (`Error::Http`) are
+/// retried; a 206-capability error, a disk error, or cancellation are not.
+const SEGMENT_RETRIES: u32 = 4;
+
+async fn download_slot(
+    client: &reqwest::Client,
+    url: &str,
+    slot: &Slot,
+    part: &Path,
+    control: Option<&Control>,
+    limiter: Option<&RateLimiter>,
+) -> Result<()> {
+    for attempt in 0..=SEGMENT_RETRIES {
+        match stream_slot(client, url, slot, part, control, limiter).await {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let cancelled = control.is_some_and(|c| c.is_cancelled());
+                if cancelled || !matches!(e, Error::Http(_)) || attempt == SEGMENT_RETRIES {
+                    return Err(e);
+                }
+                let backoff = Duration::from_millis((200u64 << attempt).min(2000));
+                tracing::warn!(
+                    target: "mid_core::download",
+                    segment = slot.index,
+                    attempt = attempt + 1,
+                    at = slot.done(),
+                    error = %e,
+                    "segment failed mid-flight; retrying from cursor"
+                );
+                tokio::time::sleep(backoff).await;
+            }
+        }
+    }
+    unreachable!("loop returns on the final attempt")
+}
+
+/// Stream one slot's current range into its region of `part`, updating `downloaded` as it goes
+/// and stopping early if the slot's `end` shrinks (its tail was stolen).
+async fn stream_slot(
+    client: &reqwest::Client,
+    url: &str,
+    slot: &Slot,
+    part: &Path,
+    control: Option<&Control>,
+    limiter: Option<&RateLimiter>,
+) -> Result<()> {
+    if control.is_some_and(|c| c.is_cancelled()) {
+        return Ok(());
+    }
+    let cursor = slot.cursor();
+    let end = slot.end.load(Ordering::Relaxed);
+    if cursor > end {
+        return Ok(()); // nothing left (e.g. tail already stolen)
+    }
+
+    let mut file = tokio::fs::OpenOptions::new().write(true).open(part).await?;
+    file.seek(std::io::SeekFrom::Start(cursor)).await?;
+
+    let range = format!("bytes={cursor}-{end}");
+    let resp = client
+        .get(url)
+        .header(reqwest::header::RANGE, range)
+        .send()
+        .await?;
+    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        tracing::warn!(target: "mid_core::download", segment = slot.index, status = resp.status().as_u16(), "segment: expected 206");
+        return Err(Error::other(format!(
+            "segment {}: expected 206, got {}",
+            slot.index,
+            resp.status().as_u16()
+        )));
+    }
+
+    let mut written = slot.done();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = next_chunk(&mut stream, control).await {
+        let chunk = chunk?;
+        let cap = slot.len(); // re-read: end may have shrunk (tail stolen)
+        if written >= cap {
+            break;
+        }
+        let take = (chunk.len() as u64).min(cap - written) as usize;
+        if let Some(l) = limiter {
+            l.acquire(take as u64).await;
+        }
+        file.write_all(&chunk[..take]).await?;
+        // tokio's `write_all` only queues the write; `flush` is what reports a failed one
+        // (disk full). Count the bytes only once they are known to be written, or a later
+        // resume would skip a hole.
+        file.flush().await?;
+        written += take as u64;
+        slot.downloaded.store(written, Ordering::Relaxed);
+        if written >= cap {
+            break;
+        }
+    }
+    file.flush().await?;
+    tracing::debug!(target: "mid_core::download", segment = slot.index, bytes = written, "segment done");
+    Ok(())
+}
+
+/// A spidered page is HTML; refuse to buffer more than this.
+const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Client defaults shared by every [`Downloader`]: without these a server that accepts the
+/// connection and then goes silent would hold a download (and its concurrency slot) forever,
+/// and the per-segment retry would never get the error it reacts to.
+fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(45))
+}
+
+/// The next chunk of `stream`, or `None` at its end — or as soon as `control` is cancelled,
+/// even if the connection is silent.
+async fn next_chunk<S: futures_util::Stream + Unpin>(
+    stream: &mut S,
+    control: Option<&Control>,
+) -> Option<S::Item> {
+    tokio::select! {
+        chunk = stream.next() => chunk,
+        _ = crate::control::cancelled(control) => None,
+    }
+}
+
+/// Append a sidecar suffix, e.g. `movie.mp4` + `part` → `movie.mp4.part`.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(".");
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_suffix_appends() {
+        assert_eq!(
+            with_suffix(Path::new("a/movie.mp4"), "part"),
+            PathBuf::from("a/movie.mp4.part")
+        );
+        assert_eq!(
+            with_suffix(Path::new("file"), "mid"),
+            PathBuf::from("file.mid")
+        );
+    }
+
+    #[test]
+    fn snapshot_reads_slot_progress() {
+        let reg: Mutex<Vec<Arc<Slot>>> = Mutex::new(
+            segment::plan_segments(100, 2)
+                .iter()
+                .map(|s| Arc::new(Slot::from_segment(s)))
+                .collect(),
+        );
+        {
+            let g = reg.lock().unwrap();
+            g[0].downloaded.store(10, Ordering::Relaxed);
+            g[1].downloaded.store(50, Ordering::Relaxed);
+        }
+        let snap = snapshot_slots(&reg);
+        assert_eq!(snap[0].downloaded, 10);
+        assert_eq!(snap[1].downloaded, 50);
+    }
+
+    #[test]
+    fn options_default_sane() {
+        let o = DownloadOptions::default();
+        assert_eq!(o.connections, DEFAULT_CONNECTIONS);
+        assert!(!o.overwrite);
+    }
+}

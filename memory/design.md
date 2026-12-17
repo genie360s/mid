@@ -1,0 +1,94 @@
+# design.md
+
+The **mid** design system and UX standards — single source of truth for the desktop UI.
+
+## Principles (HCI)
+- **Visible system status:** every download shows live progress, speed, and state.
+- **Minimal cognitive load:** one primary flow — paste URL → detect → download.
+- **Consistency:** one typeface, one palette, reusable components, predictable actions.
+- **Feedback:** detection result and per-download status are always explicit (queued,
+  downloading %, done, failed) — never a silent spinner with no end.
+- **Recoverability:** failures are shown with the reason; resume is implicit on retry.
+
+## Brand
+- Name: **mid** (lowercase). Tone: fast, honest, technical, unfussy.
+- Icon: a teal download glyph on a dark rounded square (`src-tauri/app-icon.png`).
+
+## Design tokens
+Defined in `tailwind.config.js` (`theme.extend`):
+| Token | Value | Use |
+|-------|-------|-----|
+| `mid.bg` | `#0b0c0e` | app background (deepest) |
+| `mid.surface` | `#131519` | sidebar, panels |
+| `mid.elevated` | `#1a1d23` | cards, inputs, hovered rows |
+| `mid.border` | `#242933` | hairline borders, progress track |
+| `mid.text` | `#e7e9ec` | primary text |
+| `mid.muted` | `#868d99` | secondary text |
+| `mid.faint` | `#5b616c` | tertiary / disabled |
+| `mid.accent` | `#5eead4` | emphasis, progress fill, active icon |
+| `mid.accent2` | `#2dd4bf` | gradient partner for primary button/progress |
+| `mid.success` | `#4ade80` | completed |
+| `mid.warn` | `#fbbf24` | warnings |
+| `mid.danger` | `#f87171` | errors / failed |
+
+Plus `shadow-premium` (inset top highlight + soft drop) and a faint radial teal glow on the
+body (top-left). Gradients use `from-accent to-accent2`.
+
+- **Typography:** DM Mono (weights 400/500), self-hosted via `@fontsource/dm-mono`
+  (offline-capable). Monospace throughout — it is the brand voice.
+- **Icons:** Lucide (`data-lucide` + `createIcons`). Used: download-cloud, download,
+  search, inbox, file-down. Keep stroke width default; size via Tailwind `w-*/h-*`.
+- **Theme:** dark-first (`color-scheme: dark`).
+
+## Information architecture
+Two-pane layout, learning from IDM's app IA (category tree + toolbar + downloads grid) but
+modernized into a premium dark aesthetic — not IDM's dated Win32 look.
+
+**Left sidebar (232px):**
+1. **Brand** — gradient mark + "mid / download manager".
+2. **New download** — primary gradient button (focuses the URL field).
+3. **LIBRARY** nav — All downloads, Downloading, Completed (with live counts).
+4. **CATEGORIES** nav — Video, Music, Documents, Programs, Compressed, Images (counts).
+5. **Footer** — "no telemetry" + version.
+
+**Main pane:**
+1. **Add-URL bar** (sticky, blurred) — URL input with link icon, Detect, Download.
+2. **Detection card** — collapsible; filename, type+kind, size, resumability.
+3. **View header** — current category title + item count.
+4. **Downloads table** — fixed columns `Name | Size | Status | Speed | Progress`
+   (`grid-cols-[1fr_96px_120px_110px_200px]`), newest first; empty-state when none.
+
+Selecting a sidebar item filters the table (client-side) by derived category or status.
+
+## Components
+- **Input:** elevated bg, leading icon, border → `accent/70` + `accent/30` ring on focus.
+- **Button (primary):** `from-accent to-accent2` gradient, `brightness-110` on hover,
+  `shadow-premium`; dark text for contrast.
+- **Button (secondary):** elevated bg + border, border→`accent/60` on hover (Detect).
+- **Nav item:** icon + label + count; active = elevated bg + accent icon.
+- **Detection card:** header (filename + downloadable badge) over a key/value grid.
+- **Download row:** category icon + name + faint URL; right-aligned size/speed; status
+  chip (color by state); gradient progress fill with % (indeterminate shimmer when the
+  total is unknown).
+
+## Row categorization
+Rows are filed into categories by file extension (and `media stream` kind → Video),
+mirroring IDM's category tree. Unknown types live only under "All downloads".
+
+## States
+- Download: `queued` → `N% (x/y)` → `done` (accent) | `failed` (danger, reason in title).
+- Empty list: inbox icon + "No downloads yet."
+- Non-desktop (browser preview): actions report "runs in the mid desktop app."
+
+## Responsive behavior
+Min window 640×480. The list scrolls; the action row stays fixed. Long URLs truncate with
+a full-value tooltip.
+
+## Accessibility
+- Contrast: text/bg and accent/bg meet WCAG AA for body text.
+- Keyboard: Enter in the URL field triggers Detect; all actions are buttons (focusable).
+- Icons are decorative; status is always conveyed as text, not color alone.
+
+## Evolution
+New views (settings, queue, media-stream picker) must reuse these tokens and components.
+Document any new component here before shipping it.

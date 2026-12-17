@@ -1,0 +1,32 @@
+[package]
+name = "mid-app"
+description = "mid desktop app (Tauri shell over mid-core)"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["mid contributors"]
+repository = "https://github.com/genie360s/mid"
+rust-version = "1.77"
+
+# Standalone crate (excluded from the root workspace) so the WebView/Tauri build stack
+# does not slow down `cargo test` on the engine.
+[workspace]
+
+[[bin]]
+name = "mid-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mid-core = { path = "../crates/mid-core" }
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+serde = { version = "1", features = ["derive"] }
+dirs = "5"
+tracing = "0.1"
+
+[features]
+# Enable custom-protocol in release bundles (Tauri convention).
+custom-protocol = ["tauri/custom-protocol"]

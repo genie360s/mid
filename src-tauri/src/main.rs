@@ -1,0 +1,277 @@
+// mid desktop app: a thin Tauri shell over `mid_core::host::Host` — the same host the
+// headless `mid daemon` runs. Commands only delegate; manager events are streamed to the UI
+// as `download:changed` / `download:removed`.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mid_core::category::Category;
+use mid_core::detect::ResourceKind;
+use mid_core::host::{Host, Stop};
+use mid_core::manager::{DownloadEntry, DownloadId, ManagerEvent};
+use mid_core::queue::Queue;
+use mid_core::store::Settings;
+use serde::Serialize;
+use tauri::{Emitter, State};
+
+type App<'a> = State<'a, Arc<Host>>;
+
+#[derive(Serialize)]
+struct ProbeDto {
+    final_url: String,
+    filename: String,
+    content_type: Option<String>,
+    size: Option<u64>,
+    resumable: bool,
+    kind: &'static str,
+    downloadable: bool,
+}
+
+#[derive(Serialize)]
+struct CategoryDto {
+    key: &'static str,
+    label: &'static str,
+}
+
+// ---- downloads ----
+
+#[tauri::command]
+async fn probe(host: App<'_>, url: String) -> Result<ProbeDto, String> {
+    let dl = host.manager.downloader().clone();
+    let info = dl.probe(&url).await.map_err(|e| e.to_string())?;
+    Ok(ProbeDto {
+        kind: match info.kind {
+            ResourceKind::File => "file",
+            ResourceKind::Media(_) => "media stream",
+            ResourceKind::Webpage => "web page",
+            ResourceKind::Unknown => "unknown",
+        },
+        downloadable: info.is_downloadable(),
+        final_url: info.final_url,
+        filename: info.filename,
+        content_type: info.content_type,
+        size: info.size,
+        resumable: info.resumable,
+    })
+}
+
+#[tauri::command]
+fn add_download(
+    host: App<'_>,
+    url: String,
+    dir: Option<String>,
+    connections: Option<u32>,
+    filename: Option<String>,
+) -> DownloadId {
+    host.add(url, dir.map(PathBuf::from), connections, filename)
+}
+
+#[tauri::command]
+fn pause(host: App<'_>, id: DownloadId) -> bool {
+    let ok = host.manager.pause(id);
+    host.save();
+    ok
+}
+
+#[tauri::command]
+fn resume(host: App<'_>, id: DownloadId) -> bool {
+    let ok = host.manager.start(id);
+    host.save();
+    ok
+}
+
+#[tauri::command]
+fn stop(host: App<'_>, id: DownloadId) -> bool {
+    let ok = host.manager.stop(id);
+    host.save();
+    ok
+}
+
+#[tauri::command]
+fn remove(host: App<'_>, id: DownloadId, delete_files: bool) -> bool {
+    host.manager.remove(id, delete_files) // the host persists on the removal event
+}
+
+/// Release a quarantined download to its real name (the user accepted the risk).
+#[tauri::command]
+fn accept(host: App<'_>, id: DownloadId, force: bool) -> Result<String, String> {
+    host.manager
+        .release(id, force)
+        .map(|p| p.display().to_string())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_completed(host: App<'_>) {
+    host.manager.clear_completed();
+}
+
+#[tauri::command]
+fn stop_all(host: App<'_>) {
+    host.manager.stop_all();
+    host.save();
+}
+
+#[tauri::command]
+fn list_downloads(host: App<'_>) -> Vec<DownloadEntry> {
+    host.manager.list()
+}
+
+// ---- settings, queues, categories ----
+
+#[tauri::command]
+fn get_settings(host: App<'_>) -> Settings {
+    host.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn set_settings(host: App<'_>, settings: Settings) {
+    host.apply_settings(settings);
+}
+
+#[tauri::command]
+fn set_speed_limit(host: App<'_>, bytes_per_sec: u64) {
+    let mut settings = host.settings.lock().unwrap().clone();
+    settings.speed_limit = bytes_per_sec;
+    host.apply_settings(settings);
+}
+
+#[tauri::command]
+fn list_queues(host: App<'_>) -> Vec<Queue> {
+    host.queues.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn create_queue(host: App<'_>, name: String) -> Queue {
+    let queue = {
+        let mut queues = host.queues.lock().unwrap();
+        let id = queues.iter().map(|q| q.id).max().unwrap_or(0) + 1;
+        queues.push(Queue::new(id, name));
+        queues.last().expect("just pushed").clone()
+    };
+    host.save();
+    queue
+}
+
+#[tauri::command]
+fn remove_queue(host: App<'_>, id: u64) {
+    host.queues.lock().unwrap().retain(|q| q.id != id);
+    host.save();
+}
+
+#[tauri::command]
+fn categories() -> Vec<CategoryDto> {
+    Category::all()
+        .iter()
+        .map(|c| CategoryDto {
+            key: c.key(),
+            label: c.label(),
+        })
+        .collect()
+}
+
+// ---- tools ----
+
+/// Grab a media stream (HLS/DASH) into the download folder; returns the saved path. Runs
+/// outside the managed list. A stream the safety screen holds back is reported as an error.
+#[tauri::command]
+async fn grab(host: App<'_>, url: String, dir: Option<String>) -> Result<String, String> {
+    let dl = host.manager.downloader().clone();
+    let name = mid_core::detect::filename_from_url(&url).unwrap_or_else(|| "stream.ts".into());
+    let dest = dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| host.default_dir())
+        .join(name);
+    let policy = host.settings.lock().unwrap().safety.clone();
+    let path = dl
+        .grab_media(&url, &dest, &policy, None)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+fn main() {
+    mid_core::logging::init(cfg!(debug_assertions));
+    let data_dir = mid_core::host::data_dir(dirs::data_dir());
+
+    // One host per data directory: a background daemon steps aside for the app; a second
+    // copy of the app does not start.
+    if !Host::take_over(&data_dir) {
+        eprintln!("mid is already running");
+        return;
+    }
+    let host = tauri::async_runtime::block_on(async {
+        let downloads = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
+        let host = Host::open(&data_dir, downloads, false)?;
+        if let Err(e) = host.serve_ipc() {
+            // The app still works; only the browser extension and CLI cannot reach it.
+            tracing::warn!(target: "mid_app", error = %e, "IPC unavailable");
+        }
+        mid_core::Result::Ok(host)
+    })
+    .expect("failed to initialize the download engine");
+
+    let app = tauri::Builder::default()
+        .manage(host.clone())
+        .setup({
+            let host = host.clone();
+            move |app| {
+                // Forward manager events to the frontend (the host persists them itself).
+                let mut events = host.manager.subscribe();
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use tokio::sync::broadcast::error::RecvError;
+                    loop {
+                        match events.recv().await {
+                            Ok(ManagerEvent::Changed(entry)) => {
+                                let _ = handle.emit("download:changed", &*entry);
+                            }
+                            Ok(ManagerEvent::Removed(id)) => {
+                                let _ = handle.emit("download:removed", id);
+                            }
+                            Err(RecvError::Lagged(_)) => continue,
+                            Err(RecvError::Closed) => break,
+                        }
+                    }
+                });
+                // `mid shutdown` from the CLI quits the app.
+                let (host, handle) = (host.clone(), app.handle().clone());
+                tauri::async_runtime::spawn(async move {
+                    if host.stopped().await == Stop::Shutdown {
+                        handle.exit(0);
+                    }
+                });
+                Ok(())
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            probe,
+            add_download,
+            pause,
+            resume,
+            stop,
+            remove,
+            accept,
+            clear_completed,
+            stop_all,
+            list_downloads,
+            get_settings,
+            set_settings,
+            set_speed_limit,
+            list_queues,
+            create_queue,
+            remove_queue,
+            grab,
+            categories,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building mid");
+
+    app.run(move |_, event| {
+        if let tauri::RunEvent::Exit = event {
+            // Persist and stop workers so in-flight downloads resume on the next start.
+            tauri::async_runtime::block_on(host.close());
+        }
+    });
+}

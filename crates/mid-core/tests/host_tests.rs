@@ -1,0 +1,250 @@
+//! Integration tests for the host (what the desktop app and `mid daemon` both run): IPC
+//! control, the capture trust boundary, quarantine-until-accepted, and resume across restarts.
+
+mod common;
+
+use common::{make_body, start, Route};
+use mid_core::host::{Host, Stop};
+use mid_core::ipc::{self, IpcInfo};
+use mid_core::manager::{DownloadEntry, DownloadStatus};
+use mid_core::nmh::{CaptureRequest, HostMessage, HostReply};
+use mid_core::safety::Verdict;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+fn route(body: Vec<u8>, name: &str, throttle: Option<(usize, u64)>) -> Route {
+    Route {
+        body: Arc::new(body),
+        content_type: "application/octet-stream".into(),
+        content_disposition: Some(format!(r#"attachment; filename="{name}""#)),
+        etag: Some("v1".into()),
+        supports_range: true,
+        throttle,
+    }
+}
+
+fn capture(url: String, filename: Option<&str>) -> HostMessage {
+    HostMessage::Capture(CaptureRequest {
+        url,
+        filename: filename.map(String::from),
+        referrer: None,
+        cookies: None,
+        user_agent: None,
+    })
+}
+
+/// Open a host on `data`, downloading into `out`, with its IPC endpoint up.
+fn open(data: &Path, out: &Path) -> (Arc<Host>, IpcInfo) {
+    let host = Host::open(data, out.to_path_buf(), true).unwrap();
+    host.serve_ipc().unwrap();
+    let info = ipc::read_info(&ipc::ipc_path(data)).unwrap();
+    (host, info)
+}
+
+/// The IPC client is blocking; keep it off the async test thread.
+async fn send(info: &IpcInfo, msg: HostMessage) -> HostReply {
+    let info = info.clone();
+    tokio::task::spawn_blocking(move || ipc::send(&info, &msg).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn wait_for(host: &Host, id: u64, status: DownloadStatus) -> DownloadEntry {
+    for _ in 0..400 {
+        match host.manager.get(id) {
+            Some(e) if e.status == status => return e,
+            _ => tokio::time::sleep(Duration::from_millis(15)).await,
+        }
+    }
+    panic!("#{id} never reached {status:?}: {:?}", host.manager.get(id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ipc_capture_downloads_and_shutdown_stops_the_host() {
+    let body = make_body(20_000);
+    let served = body.clone();
+    let server = start(move |_| Some(route(served.clone(), "payload.bin", None)));
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, info) = open(data.path(), out.path());
+
+    assert_eq!(send(&info, HostMessage::Ping).await, HostReply::Pong);
+    assert!(ipc::is_alive(&ipc::ipc_path(data.path())));
+
+    // Trust boundary: a non-fetchable URL is refused, and a hostile filename cannot leave the
+    // download directory.
+    let refused = send(&info, capture("file:///etc/passwd".into(), None)).await;
+    assert!(matches!(refused, HostReply::Error { .. }), "{refused:?}");
+    let url = format!("{}/payload.bin", server.base_url());
+    let queued = send(&info, capture(url, Some("../../escaped.bin"))).await;
+    assert_eq!(queued, HostReply::ok("queued #1"));
+    let done = wait_for(&host, 1, DownloadStatus::Completed).await;
+    assert_eq!(
+        done.path.as_deref(),
+        Some(out.path().join("escaped.bin").as_path())
+    );
+    assert_eq!(std::fs::read(out.path().join("escaped.bin")).unwrap(), body);
+
+    let listed = send(&info, HostMessage::List).await;
+    assert!(matches!(listed, HostReply::Downloads { downloads } if downloads.len() == 1));
+
+    assert_eq!(
+        send(&info, HostMessage::Shutdown).await,
+        HostReply::ok("shutting down")
+    );
+    assert_eq!(host.stopped().await, Stop::Shutdown);
+    host.close().await;
+    assert!(
+        !ipc::ipc_path(data.path()).exists(),
+        "rendezvous withdrawn on close"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disguised_executable_is_quarantined_until_accepted() {
+    // A Windows executable served as "invoice.pdf".
+    let mut body = vec![0u8; 0x44];
+    body[..2].copy_from_slice(b"MZ");
+    body[0x3c] = 0x40; // offset of the PE signature
+    body[0x40..].copy_from_slice(b"PE\0\0");
+    body.extend(make_body(5_000));
+    let served = body.clone();
+    let server = start(move |_| Some(route(served.clone(), "invoice.pdf", None)));
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, info) = open(data.path(), out.path());
+
+    send(
+        &info,
+        capture(format!("{}/invoice.pdf", server.base_url()), None),
+    )
+    .await;
+    let held = wait_for(&host, 1, DownloadStatus::Quarantined).await;
+    let report = held.safety.expect("a quarantined entry carries its report");
+    assert_eq!(report.verdict, Verdict::Suspicious);
+    assert!(
+        report.reasons[0].contains("Windows executable"),
+        "{:?}",
+        report.reasons
+    );
+
+    // Held under the quarantine name only — never visible as invoice.pdf.
+    let dest = out.path().join("invoice.pdf");
+    assert_eq!(
+        held.path.as_deref(),
+        Some(out.path().join("invoice.pdf.quarantined").as_path())
+    );
+    assert!(held.path.unwrap().exists() && !dest.exists());
+
+    // It survives a save/load as quarantined (not resumed, not completed).
+    host.save();
+    let reloaded = mid_core::store::Store::load(&mid_core::store::store_path(data.path())).unwrap();
+    assert_eq!(reloaded.downloads[0].status, DownloadStatus::Quarantined);
+    assert!(reloaded.interrupted.is_empty());
+
+    // The user accepts: the file gets its real name and the entry completes.
+    let reply = send(
+        &info,
+        HostMessage::Accept {
+            id: 1,
+            force: false,
+        },
+    )
+    .await;
+    assert!(matches!(reply, HostReply::Ok { .. }), "{reply:?}");
+    assert_eq!(
+        host.manager.get(1).unwrap().status,
+        DownloadStatus::Completed
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), body);
+    assert!(!out.path().join("invoice.pdf.quarantined").exists());
+
+    // Accepting twice is an error, not a second rename.
+    let again = send(
+        &info,
+        HostMessage::Accept {
+            id: 1,
+            force: false,
+        },
+    )
+    .await;
+    assert!(matches!(again, HostReply::Error { .. }));
+    host.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_flight_download_resumes_in_the_next_host() {
+    let body = make_body(400_000);
+    let served = body.clone();
+    // 2 KiB every 20 ms per connection (~0.8 MB/s over 8): the transfer takes about half a
+    // second, so closing the host 150 ms in always catches it mid-flight.
+    let server = start(move |_| Some(route(served.clone(), "big.bin", Some((2048, 20)))));
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+
+    let (first, info) = open(data.path(), out.path());
+    send(
+        &info,
+        capture(format!("{}/big.bin", server.base_url()), None),
+    )
+    .await;
+    wait_for(&first, 1, DownloadStatus::Downloading).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    first.close().await;
+    assert!(
+        !out.path().join("big.bin").exists(),
+        "must still be partial"
+    );
+    assert!(out.path().join("big.bin.part").exists());
+
+    // A new host on the same data dir picks the download up without being asked.
+    let (second, _) = open(data.path(), out.path());
+    wait_for(&second, 1, DownloadStatus::Completed).await;
+    assert_eq!(std::fs::read(out.path().join("big.bin")).unwrap(), body);
+    second.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_daemon_yields_to_the_desktop_app() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let app = Host::open(data.path(), out.path().to_path_buf(), false).unwrap();
+    assert!(matches!(
+        app.handle(HostMessage::Yield),
+        HostReply::Error { .. }
+    ));
+
+    let daemon = Host::open(data.path(), out.path().to_path_buf(), true).unwrap();
+    assert_eq!(daemon.handle(HostMessage::Yield), HostReply::ok("yielding"));
+    assert_eq!(daemon.stopped().await, Stop::Yield);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_app_takes_over_from_a_daemon_but_not_from_another_app() {
+    let take_over = |dir: std::path::PathBuf| async move {
+        tokio::task::spawn_blocking(move || Host::take_over(&dir))
+            .await
+            .unwrap()
+    };
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    assert!(
+        take_over(data.path().into()).await,
+        "nothing running: go ahead"
+    );
+
+    // A daemon is serving: the app asks it to yield, and it does.
+    let (daemon, _) = open(data.path(), out.path());
+    let closer = {
+        let daemon = daemon.clone();
+        tokio::spawn(async move {
+            assert_eq!(daemon.stopped().await, Stop::Yield);
+            daemon.close().await;
+        })
+    };
+    assert!(take_over(data.path().into()).await);
+    closer.await.unwrap();
+    assert!(!ipc::is_alive(&ipc::ipc_path(data.path())));
+
+    // Another desktop app (never yields) is serving: the newcomer must back off.
+    let app = Host::open(data.path(), out.path().to_path_buf(), false).unwrap();
+    app.serve_ipc().unwrap();
+    assert!(!take_over(data.path().into()).await);
+    app.close().await;
+}

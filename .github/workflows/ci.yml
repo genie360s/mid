@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The install script is the single source of truth for "does everything work": format,
+  # lint, engine + CLI tests, extension unit tests, UI build, release build, install.
+  check:
+    name: check + install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test, build and install (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: scripts/install.sh --prefix "$RUNNER_TEMP/mid" --no-browser
+
+      - name: Test, build and install (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts\install.ps1 -Prefix "$env:RUNNER_TEMP\mid" -NoBrowser
+
+      # The installed binary, end to end: background daemon up, answering, and down again.
+      - name: Smoke-test the installed binary and its daemon
+        shell: bash
+        env:
+          MID_DATA_DIR: ${{ runner.temp }}/mid-data
+        run: |
+          mid="$RUNNER_TEMP/mid/bin/mid"
+          "$mid" --version
+          "$mid" daemon --detach
+          "$mid" list
+          "$mid" shutdown
+
+  # The extension in real browsers, against the real binary and daemon.
+  extension-e2e:
+    name: extension e2e (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [google-chrome, microsoft-edge]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p mid-cli
+      - name: Run the extension in ${{ matrix.browser }}
+        run: |
+          browser="$(command -v ${{ matrix.browser }})"   # fails the step if it is not installed
+          BROWSER="$browser" node tests/extension/e2e.mjs
+
+  # The desktop app compiles and lints on every OS it ships for.
+  desktop-app:
+    name: desktop app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install WebKitGTK (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
+
+  scripts:
+    name: shell scripts + workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck scripts/*.sh
+      - uses: docker://rhysd/actionlint:1.7.7
+        with:
+          args: -color

@@ -1,0 +1,6 @@
+# Applies to processes cargo launches from this repo (`cargo test`, `cargo run`).
+[env]
+# Skip the machine's malware scanners (Defender, ClamAV, Gatekeeper) so tests are fast and
+# behave the same on every machine. This only ever makes mid stricter: a program or installer
+# that no scanner cleared is quarantined. Installed binaries are unaffected.
+MID_OS_SCANNERS = "0"

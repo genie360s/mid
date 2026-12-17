@@ -1,0 +1,548 @@
+import "./styles.css";
+// Tree-shaken Lucide icon set (only what the UI references).
+import {
+  createIcons,
+  Download, Plus, ShieldCheck, Link, ScanSearch, Layers, CircleArrowDown,
+  CircleCheck, Film, Music, FileText, Package, FileArchive, Image, Inbox, File,
+  Play, Pause, Square, OctagonX, Trash2, ListX, CalendarClock, ScrollText,
+  Settings, Gauge, X, Info, ListChecks, ShieldAlert,
+} from "lucide";
+
+const ICONS = {
+  Download, Plus, ShieldCheck, Link, ScanSearch, Layers, CircleArrowDown,
+  CircleCheck, Film, Music, FileText, Package, FileArchive, Image, Inbox, File,
+  Play, Pause, Square, OctagonX, Trash2, ListX, CalendarClock, ScrollText,
+  Settings, Gauge, X, Info, ListChecks, ShieldAlert,
+};
+
+// Tauri API is available only inside the desktop shell; import lazily so a browser preview
+// still renders (with seeded demo rows) for screenshots.
+let invoke, listen;
+const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+if (inTauri) {
+  ({ invoke } = await import("@tauri-apps/api/core"));
+  ({ listen } = await import("@tauri-apps/api/event"));
+}
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const render = () => createIcons({ icons: ICONS });
+// Every string that did not originate in this file (file names, URLs, content types, error
+// text — all server- or user-controlled) goes through esc() before it reaches innerHTML.
+const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ESCAPES[c]);
+
+// ── Static nav definitions ────────────────────────────────────────────────────
+const LIBRARY = [
+  { key: "all", label: "All downloads", icon: "layers" },
+  { key: "downloading", label: "Downloading", icon: "circle-arrow-down" },
+  { key: "completed", label: "Completed", icon: "circle-check" },
+  { key: "quarantined", label: "Quarantined", icon: "shield-alert" },
+];
+// Category key → icon (labels come from the backend `categories` command, with a fallback).
+const CAT_ICON = {
+  video: "film", audio: "music", document: "file-text", program: "package",
+  compressed: "file-archive", image: "image", other: "file",
+};
+let CATEGORIES = [
+  { key: "video", label: "Video" }, { key: "audio", label: "Music" },
+  { key: "document", label: "Documents" }, { key: "program", label: "Programs" },
+  { key: "compressed", label: "Compressed" }, { key: "image", label: "Images" },
+  { key: "other", label: "Other" },
+];
+
+// ── State (manager is the source of truth; entries keyed by numeric id) ─────────
+const entries = new Map(); // id -> DownloadEntry (backend shape)
+let queues = [];
+let settings = {
+  default_connections: 8, max_concurrent: 4, speed_limit: 0, retries: 0, download_dir: null,
+  safety: { enabled: true, scanner: null },
+};
+let view = "all";
+let selectedId = null;
+const activity = []; // {t, msg}
+
+// ── Formatting ─────────────────────────────────────────────────────────────────
+function humanBytes(n) {
+  if (n == null) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let v = n, i = 0;
+  while (v >= 1024 && i < u.length - 1) (v /= 1024), i++;
+  return `${i ? v.toFixed(1) : n} ${u[i]}`;
+}
+const humanSpeed = (bps) => (bps > 0 ? `${humanBytes(bps)}/s` : "");
+function humanEta(secs) {
+  if (secs == null || !isFinite(secs)) return "";
+  secs = Math.round(secs);
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60;
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+function etaOf(e) {
+  if (e.status !== "downloading" || !e.speed || !e.size) return null;
+  return Math.max(0, (e.size - e.downloaded) / e.speed);
+}
+
+// ── Views ────────────────────────────────────────────────────────────────────
+const isActive = (s) => s === "queued" || s === "probing" || s === "downloading";
+function all() { return [...entries.values()].sort((a, b) => b.added_at - a.added_at); }
+function inView(key) {
+  const xs = all();
+  if (key === "all") return xs;
+  if (key === "downloading") return xs.filter((e) => isActive(e.status));
+  if (key === "completed" || key === "quarantined") return xs.filter((e) => e.status === key);
+  return xs.filter((e) => e.category === key);
+}
+const visible = () => inView(view);
+const countFor = (key) => inView(key).length;
+
+// ── Nav ──────────────────────────────────────────────────────────────────────
+function navItemHtml(it) {
+  const active = view === it.key;
+  const n = countFor(it.key);
+  return `<li><button data-view="${esc(it.key)}"
+    class="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg transition ${
+      active ? "bg-mid-elevated text-mid-text" : "text-mid-muted hover:bg-mid-elevated/60 hover:text-mid-text"
+    }">
+    <i data-lucide="${it.icon}" class="w-4 h-4 ${active ? "text-mid-accent" : ""}"></i>
+    <span class="flex-1 text-left truncate">${esc(it.label)}</span>
+    ${n ? `<span class="text-[11px] ${active ? "text-mid-muted" : "text-mid-faint"}">${n}</span>` : ""}
+  </button></li>`;
+}
+function renderNav() {
+  $('[data-group="library"]').innerHTML = LIBRARY.map(navItemHtml).join("");
+  $('[data-group="categories"]').innerHTML = CATEGORIES.map((c) =>
+    navItemHtml({ key: c.key, label: c.label, icon: CAT_ICON[c.key] || "file" })).join("");
+  $('[data-group="queues"]').innerHTML = queues.length
+    ? queues.map((q) => `<li><button data-queue="${q.id}"
+        class="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg text-mid-muted hover:bg-mid-elevated/60 hover:text-mid-text transition">
+        <i data-lucide="list-checks" class="w-4 h-4"></i>
+        <span class="flex-1 text-left truncate">${esc(q.name)}</span>
+        <span class="text-[11px] text-mid-faint">${q.items.length}</span></button></li>`).join("")
+    : `<li class="px-2 py-1 text-[11px] text-mid-faint">No queues yet</li>`;
+
+  $$("[data-view]").forEach((b) => b.addEventListener("click", () => { view = b.dataset.view; selectedId = null; renderAll(); }));
+  $$("[data-queue]").forEach((b) => b.addEventListener("click", () => openScheduler()));
+}
+
+// ── Rows ─────────────────────────────────────────────────────────────────────
+const STATUS = {
+  queued: ["Queued", "text-mid-muted"], probing: ["Probing", "text-mid-muted"],
+  downloading: ["Downloading", "text-mid-accent"], paused: ["Paused", "text-mid-muted"],
+  completed: ["Completed", "text-mid-success"], stopped: ["Stopped", "text-mid-muted"],
+  failed: ["Failed", "text-mid-danger"], quarantined: ["Quarantined", "text-mid-warn"],
+};
+// Why a row carries a "!" — the error, or the safety screen's reasons.
+const noteOf = (e) => e.error || (e.status === "quarantined" && e.safety ? e.safety.reasons.join("; ") : "");
+function barHtml(e) {
+  const pct = e.size ? Math.min(100, (e.downloaded / e.size) * 100) : 0;
+  if (e.status === "downloading" && !e.size) {
+    return `<div class="relative h-1.5 w-full overflow-hidden rounded-full bg-mid-border">
+      <div class="mid-indeterminate absolute inset-y-0 w-1/3 rounded-full bg-gradient-to-r from-mid-accent to-mid-accent2"></div></div>`;
+  }
+  const done = e.status === "completed";
+  return `<div class="h-1.5 w-full rounded-full bg-mid-border">
+    <div class="h-1.5 rounded-full bg-gradient-to-r ${done ? "from-mid-success to-mid-success" : "from-mid-accent to-mid-accent2"} transition-all" style="width:${done ? 100 : pct}%"></div></div>`;
+}
+function rowHtml(e) {
+  const [label, cls] = STATUS[e.status] || [esc(e.status), "text-mid-muted"];
+  const pct = e.size ? Math.min(100, (e.downloaded / e.size) * 100) : 0;
+  const note = noteOf(e);
+  const pctText = e.status === "completed" ? "100%" : e.size ? `${pct.toFixed(0)}%` : "";
+  const sel = e.id === selectedId;
+  return `<li data-id="${e.id}" class="grid grid-cols-[minmax(0,1fr)_72px_100px_64px_84px_150px] gap-3 items-center px-4 py-2.5 border-b border-mid-border/60 cursor-default transition ${
+    sel ? "bg-mid-accent/10" : "hover:bg-mid-elevated/50"
+  }">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <i data-lucide="${CAT_ICON[e.category] || "file"}" class="w-4 h-4 shrink-0 text-mid-muted"></i>
+      <div class="min-w-0">
+        <div class="truncate text-sm" title="${esc(e.filename)}">${esc(e.filename)}</div>
+        <div class="truncate text-[11px] text-mid-faint select-text" title="${esc(e.url)}">${esc(e.url)}</div>
+      </div>
+    </div>
+    <div class="text-right text-xs text-mid-muted">${humanBytes(e.size)}</div>
+    <div class="text-xs ${cls}">${label}${note ? ` <span class="text-mid-faint" title="${esc(note)}">!</span>` : ""}</div>
+    <div class="text-right text-xs text-mid-muted tabular-nums">${humanEta(etaOf(e))}</div>
+    <div class="text-right text-xs text-mid-muted tabular-nums">${e.status === "downloading" ? humanSpeed(e.speed) : ""}</div>
+    <div class="flex items-center gap-2">${barHtml(e)}<span class="w-9 text-right text-[11px] text-mid-faint tabular-nums">${pctText}</span></div>
+  </li>`;
+}
+function renderRows() {
+  const rows = visible();
+  $("#empty").classList.toggle("hidden", rows.length > 0);
+  $("#downloads").innerHTML = rows.map(rowHtml).join("");
+  $$("#downloads li").forEach((li) => {
+    const id = Number(li.dataset.id);
+    li.addEventListener("click", () => { selectedId = id; renderAll(); });
+    li.addEventListener("dblclick", () => openDetail(id));
+  });
+}
+function renderHeader() {
+  const it = [...LIBRARY, ...CATEGORIES.map((c) => ({ ...c, icon: CAT_ICON[c.key] || "file" }))].find((x) => x.key === view) || LIBRARY[0];
+  $("#view-title").innerHTML = `<i data-lucide="${it.icon}" class="w-4 h-4 text-mid-accent"></i> ${esc(it.label)}`;
+  const n = visible().length;
+  $("#view-count").textContent = n ? `${n} item${n === 1 ? "" : "s"}` : "";
+}
+function renderToolbar() {
+  const hasSel = selectedId != null && entries.has(selectedId);
+  $$("[data-needs-sel]").forEach((b) => (b.disabled = !hasSel));
+}
+function renderStatus() {
+  const xs = all();
+  const dl = xs.filter((e) => e.status === "downloading");
+  const agg = dl.reduce((s, e) => s + (e.speed || 0), 0);
+  $("#stat-summary").textContent =
+    `${xs.length} download${xs.length === 1 ? "" : "s"} · ${dl.length} active${agg ? " · " + humanSpeed(agg) : ""}`;
+}
+function renderAll() {
+  renderNav(); renderHeader(); renderRows(); renderToolbar(); renderStatus(); render();
+}
+
+// ── Activity log ───────────────────────────────────────────────────────────────
+function logLine(msg) {
+  const t = new Date().toLocaleTimeString();
+  activity.push({ t, msg });
+  if (activity.length > 500) activity.shift();
+  const body = $("#log-body");
+  if (body) body.textContent = activity.map((a) => `${a.t}  ${a.msg}`).join("\n");
+}
+
+// ── Toast ──────────────────────────────────────────────────────────────────────
+let toastTimer;
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), 2600);
+}
+
+// ── Modals ──────────────────────────────────────────────────────────────────────
+function openModal(tplId, setup) {
+  const ov = $("#overlay");
+  ov.innerHTML = $(`#${tplId}`).innerHTML;
+  ov.classList.remove("hidden");
+  render();
+  const root = ov.firstElementChild;
+  $$("[data-close]", ov).forEach((b) => b.addEventListener("click", closeModal));
+  ov.onclick = (e) => { if (e.target === ov) closeModal(); };
+  if (setup) setup(root);
+  return root;
+}
+function closeModal() { const ov = $("#overlay"); ov.classList.add("hidden"); ov.innerHTML = ""; ov.onclick = null; }
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+
+// ── Backend actions (no-op-safe in browser preview) ──────────────────────────────
+async function call(cmd, args) {
+  if (!inTauri) { toast("Runs in the mid desktop app"); return null; }
+  try { return await invoke(cmd, args); }
+  catch (e) { toast(`${cmd} failed: ${e}`); logLine(`ERROR ${cmd}: ${e}`); return null; }
+}
+
+async function addDownload({ url, dir, connections, filename }) {
+  if (!url) return;
+  logLine(`add ${url}`);
+  if (!inTauri) { seedDemo(url, filename); return; }
+  await call("add_download", { url, dir: dir || null, connections: connections || null, filename: filename || null });
+}
+
+const act = {
+  add: () => openAddUrl(),
+  resume: () => selectedId != null && call("resume", { id: selectedId }).then(() => logLine(`resume #${selectedId}`)),
+  pause: () => selectedId != null && call("pause", { id: selectedId }).then(() => logLine(`pause #${selectedId}`)),
+  stop: () => selectedId != null && call("stop", { id: selectedId }).then(() => logLine(`stop #${selectedId}`)),
+  "stop-all": () => call("stop_all", {}).then(() => logLine("stop all")),
+  delete: () => selectedId != null && confirmDelete(selectedId),
+  clear: () => call("clear_completed", {}).then(() => logLine("cleared completed")),
+  grabber: () => openGrabber(),
+  scheduler: () => openScheduler(),
+  logs: () => openLogs(),
+  options: () => openOptions(),
+};
+
+function confirmDelete(id) {
+  const e = entries.get(id);
+  if (!inTauri) { entries.delete(id); if (selectedId === id) selectedId = null; renderAll(); return; }
+  // Keep the file for completed downloads; delete partial data otherwise.
+  const del = e && e.status !== "completed";
+  call("remove", { id, deleteFiles: del }).then(() => logLine(`delete #${id}`));
+}
+
+// ── Dialog openers ───────────────────────────────────────────────────────────────
+function openAddUrl() {
+  openModal("tpl-addurl", (root) => {
+    const pre = $("#url").value.trim();
+    if (pre) $("#m-url", root).value = pre;
+    $("#m-conn", root).value = settings.default_connections || 8;
+    $("[data-ok]", root).addEventListener("click", () => {
+      addDownload({
+        url: $("#m-url", root).value.trim(),
+        dir: $("#m-dir", root).value.trim(),
+        filename: $("#m-file", root).value.trim(),
+        connections: Number($("#m-conn", root).value) || null,
+      });
+      closeModal();
+    });
+  });
+}
+
+function openOptions() {
+  openModal("tpl-options", (root) => {
+    $("#o-conn", root).value = settings.default_connections;
+    $("#o-max", root).value = settings.max_concurrent;
+    $("#o-speed", root).value = Math.round((settings.speed_limit || 0) / 1024);
+    $("#o-retry", root).value = settings.retries;
+    $("#o-dir", root).value = settings.download_dir || "";
+    $("#o-screen", root).checked = settings.safety?.enabled ?? true;
+    $("#o-scanner", root).value = settings.safety?.scanner?.program || "";
+    $("#o-scanner-args", root).value = (settings.safety?.scanner?.args || []).join(" ");
+    $("[data-ok]", root).addEventListener("click", async () => {
+      const next = {
+        default_connections: Number($("#o-conn", root).value) || 8,
+        max_concurrent: Number($("#o-max", root).value) || 4,
+        speed_limit: (Number($("#o-speed", root).value) || 0) * 1024,
+        retries: Number($("#o-retry", root).value) || 0,
+        download_dir: $("#o-dir", root).value.trim() || null,
+        client: settings.client || { user_agent: null, referrer: null, cookies: null, proxy: null, headers: [], auth: null },
+        safety: {
+          enabled: $("#o-screen", root).checked,
+          scanner: $("#o-scanner", root).value.trim()
+            ? { program: $("#o-scanner", root).value.trim(), args: $("#o-scanner-args", root).value.trim().split(/\s+/).filter(Boolean) }
+            : null,
+        },
+      };
+      settings = next;
+      syncSpeedSelect();
+      await call("set_settings", { settings: next });
+      logLine("settings saved");
+      toast("Options saved");
+      closeModal();
+    });
+  });
+}
+
+function openScheduler() {
+  openModal("tpl-scheduler", (root) => {
+    const list = $("#q-list", root);
+    const paint = () => {
+      list.innerHTML = queues.length
+        ? queues.map((q) => `<li class="flex items-center gap-2 px-3 py-2 rounded-lg border border-mid-border bg-mid-elevated">
+            <i data-lucide="list-checks" class="w-4 h-4 text-mid-accent"></i>
+            <span class="flex-1 truncate">${esc(q.name)}</span>
+            <span class="text-[11px] text-mid-faint">${q.items.length} items</span>
+            <button data-rm="${q.id}" class="text-mid-faint hover:text-mid-danger"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button></li>`).join("")
+        : `<li class="text-xs text-mid-faint">No queues yet.</li>`;
+      render();
+      $$("[data-rm]", list).forEach((b) => b.addEventListener("click", async () => {
+        const id = Number(b.dataset.rm);
+        if (inTauri) await call("remove_queue", { id });
+        queues = queues.filter((q) => q.id !== id);
+        logLine(`remove queue #${id}`); renderNav(); render(); paint();
+      }));
+    };
+    paint();
+    $("[data-add-queue]", root).addEventListener("click", async () => {
+      const name = $("#q-name", root).value.trim();
+      if (!name) return;
+      let q;
+      if (inTauri) q = await call("create_queue", { name });
+      if (!q) q = { id: (queues.at(-1)?.id || 0) + 1, name, items: [] };
+      queues.push(q); $("#q-name", root).value = "";
+      logLine(`create queue ${name}`); renderNav(); paint();
+    });
+  });
+}
+
+function openGrabber() {
+  openModal("tpl-grabber", (root) => {
+    const pre = $("#url").value.trim();
+    if (pre) $("#g-url", root).value = pre;
+    const info = $("#g-info", root);
+    let timer;
+    $("#g-url", root).addEventListener("input", (ev) => {
+      clearTimeout(timer);
+      const url = ev.target.value.trim();
+      if (!url || !inTauri) { info.textContent = inTauri ? "" : "Detection runs in the desktop app."; return; }
+      timer = setTimeout(async () => {
+        info.textContent = "Probing…";
+        const r = await call("probe", { url });
+        if (r) info.textContent = `${r.filename} · ${r.kind}${r.size ? " · " + humanBytes(r.size) : ""}`;
+      }, 400);
+    });
+    $("[data-ok]", root).addEventListener("click", async () => {
+      const url = $("#g-url", root).value.trim();
+      if (!url) return;
+      logLine(`grab ${url}`);
+      if (!inTauri) { toast("Runs in the mid desktop app"); closeModal(); return; }
+      toast("Grabbing stream…");
+      const path = await call("grab", { url, dir: null });
+      if (path) { toast(`Saved ${path}`); logLine(`grabbed → ${path}`); }
+      closeModal();
+    });
+  });
+}
+
+function openLogs() {
+  openModal("tpl-logs", (root) => {
+    $("#log-body", root).textContent = activity.map((a) => `${a.t}  ${a.msg}`).join("\n") || "(no activity yet)";
+    $("[data-clear-log]", root).addEventListener("click", () => { activity.length = 0; $("#log-body", root).textContent = "(cleared)"; });
+  });
+}
+
+function openDetail(id) {
+  const e = entries.get(id);
+  if (!e) return;
+  selectedId = id;
+  openModal("tpl-detail", (root) => {
+    $("#d-title", root).textContent = e.filename;
+    const [label] = STATUS[e.status] || [e.status];
+    const rows = [
+      ["URL", e.url], ["Status", label], ["Category", e.category],
+      ["Type", e.content_type || "—"], ["Size", humanBytes(e.size)],
+      ["Downloaded", humanBytes(e.downloaded)], ["Connections", e.connections],
+      ["Speed", e.status === "downloading" ? humanSpeed(e.speed) : "—"],
+      ["Time left", humanEta(etaOf(e)) || "—"], ["Resumable", e.resumable ? "yes" : "no"],
+      ["Saved to", e.path || e.output_dir || "—"], ["Error", e.error || "—"],
+      ["Safety", safetyText(e)],
+    ];
+    $("#d-grid", root).innerHTML = rows.map(([k, v]) =>
+      `<span class="text-mid-faint">${k}</span><span class="truncate select-text" title="${esc(v)}">${esc(v)}</span>`).join("");
+    $("#d-bar", root).innerHTML = barHtml(e);
+    const held = e.status === "quarantined";
+    const malicious = held && e.safety?.verdict === "malicious";
+    $("#d-held", root).classList.toggle("hidden", !held);
+    $("#d-held-why", root).textContent = held ? (e.safety?.reasons || []).join(" · ") : "";
+    $('[data-d="accept"]', root).classList.toggle("hidden", !held);
+    $$("[data-d]", root).forEach((b) => b.addEventListener("click", () => {
+      const a = b.dataset.d;
+      if (a === "delete") { confirmDelete(id); closeModal(); return; }
+      if (a === "accept") {
+        // Releasing detected malware takes a second, explicit click.
+        if (malicious && !b.dataset.armed) { b.dataset.armed = "1"; b.lastChild.textContent = " Keep detected malware?"; return; }
+        call("accept", { id, force: malicious }).then((p) => p && (toast(`Released ${p}`), logLine(`accept #${id} → ${p}`)));
+        closeModal();
+        return;
+      }
+      act[a]();
+      closeModal();
+    }));
+  });
+}
+
+function safetyText(e) {
+  const s = e.safety;
+  if (!s) return "—";
+  if (s.verdict !== "clean") return `${s.verdict}: ${s.reasons.join("; ")}`;
+  return s.cleared_by.length ? `clean (checked by ${s.cleared_by.join(", ")})` : "clean";
+}
+
+// ── Inline detect/download bar ───────────────────────────────────────────────────
+async function detect() {
+  const url = $("#url").value.trim();
+  if (!url) return;
+  const card = $("#detect-card");
+  if (!inTauri) { card.classList.remove("hidden"); card.textContent = "Detection runs in the mid desktop app."; return; }
+  card.classList.remove("hidden"); card.textContent = "Probing…";
+  const info = await call("probe", { url });
+  if (!info) { card.textContent = "Could not detect."; return; }
+  card.innerHTML = `
+    <div class="flex items-center gap-2 mb-2 text-mid-text">
+      <i data-lucide="scan-search" class="w-4 h-4 text-mid-accent"></i>
+      <span class="font-medium">${esc(info.filename)}</span>
+      <span class="ml-auto text-[11px] text-mid-faint">${info.downloadable ? "downloadable" : "not a direct download"}</span>
+    </div>
+    <div class="grid grid-cols-[80px_1fr] gap-y-1 text-mid-muted">
+      <span class="text-mid-faint">type</span><span>${esc(info.content_type ?? "?")} · ${esc(info.kind)}</span>
+      <span class="text-mid-faint">size</span><span>${humanBytes(info.size)}</span>
+      <span class="text-mid-faint">resume</span><span>${info.resumable ? "supported — segmented" : "single stream"}</span>
+    </div>`;
+  render();
+}
+
+// ── Demo seeding (browser preview only) ──────────────────────────────────────────
+let demoSeq = 1000;
+function seedDemo(url, filename) {
+  const id = ++demoSeq;
+  const name = filename || (url.split("/").pop() || "download");
+  entries.set(id, {
+    id, url, filename: name, category: "other", content_type: null, size: 1024 * 1024 * 42,
+    downloaded: 0, resumable: true, status: "downloading", speed: 1024 * 900, connections: 8,
+    output_dir: "~/Downloads", filename_override: null, path: null, error: null,
+    added_at: Math.floor(Date.now() / 1000), finished_at: null, safety: null,
+  });
+  renderAll();
+}
+function seedInitialDemo() {
+  const now = Math.floor(Date.now() / 1000);
+  const mk = (id, filename, category, size, downloaded, status, speed) => ({
+    id, url: `https://example.com/${filename}`, filename, category, content_type: null,
+    size, downloaded, resumable: true, status, speed, connections: 8,
+    output_dir: "~/Downloads", filename_override: null, path: status === "completed" ? `~/Downloads/${filename}` : null,
+    error: null, added_at: now - id, finished_at: null, safety: null,
+  });
+  [
+    mk(1, "ubuntu-24.04.iso", "program", 5_000_000_000, 2_300_000_000, "downloading", 8_400_000),
+    mk(2, "lecture-04.mp4", "video", 740_000_000, 740_000_000, "completed", 0),
+    mk(3, "dataset.zip", "compressed", 1_200_000_000, 410_000_000, "paused", 0),
+    mk(4, "paper.pdf", "document", 3_400_000, 0, "queued", 0),
+    { ...mk(5, "invoice.pdf.exe", "program", 2_100_000, 2_100_000, "quarantined", 0),
+      path: "~/Downloads/invoice.pdf.exe.quarantined",
+      safety: { verdict: "suspicious", cleared_by: [], reasons: ["double extension hides the real file type",
+        "this file type can run code and no malware scanner was available to check it"] } },
+  ].forEach((e) => entries.set(e.id, e));
+}
+
+// ── Speed limit control ──────────────────────────────────────────────────────────
+function syncSpeedSelect() {
+  const sel = $("#speed-limit");
+  const v = String(settings.speed_limit || 0);
+  sel.value = [...sel.options].some((o) => o.value === v) ? v : "0";
+}
+
+// ── Event wiring ────────────────────────────────────────────────────────────────
+$$("[data-act]").forEach((b) => b.addEventListener("click", () => act[b.dataset.act]?.()));
+$("#detect").addEventListener("click", detect);
+$("#download").addEventListener("click", () => addDownload({ url: $("#url").value.trim(), connections: settings.default_connections }));
+$("#new-download").addEventListener("click", openAddUrl);
+$("#url").addEventListener("keydown", (e) => { if (e.key === "Enter") addDownload({ url: $("#url").value.trim(), connections: settings.default_connections }); });
+$("#speed-limit").addEventListener("change", async (e) => {
+  const rate = Number(e.target.value) || 0;
+  settings.speed_limit = rate;
+  await call("set_speed_limit", { bytesPerSec: rate });
+  logLine(`speed limit ${rate ? humanSpeed(rate) : "unlimited"}`);
+});
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+async function boot() {
+  if (inTauri) {
+    const [list, cats, s, qs] = await Promise.all([
+      call("list_downloads", {}), call("categories", {}), call("get_settings", {}), call("list_queues", {}),
+    ]);
+    (list || []).forEach((e) => entries.set(e.id, e));
+    if (cats && cats.length) CATEGORIES = cats;
+    if (s) settings = s;
+    if (qs) queues = qs;
+    syncSpeedSelect();
+    await listen("download:changed", (ev) => {
+      const e = ev.payload;
+      const prev = entries.get(e.id);
+      entries.set(e.id, e);
+      if (!prev || prev.status !== e.status) {
+        logLine(`#${e.id} ${e.filename} → ${e.status}`);
+        if (e.status === "quarantined") toast(`Quarantined: ${e.filename} — open it to review`);
+      }
+      if (e.id === selectedId || view !== "all") renderAll(); else { renderRows(); renderStatus(); renderNav(); render(); }
+    });
+    await listen("download:removed", (ev) => {
+      entries.delete(ev.payload);
+      if (selectedId === ev.payload) selectedId = null;
+      renderAll();
+    });
+  } else {
+    seedInitialDemo();
+    syncSpeedSelect();
+  }
+  renderAll();
+}
+boot();

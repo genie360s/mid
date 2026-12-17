@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "mid — Download with mid",
+  "version": "0.1.0",
+  "description": "Send downloads and media streams from your browser to the mid download manager.",
+  "permissions": [
+    "activeTab",
+    "downloads",
+    "contextMenus",
+    "storage",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Download current page with mid"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyQu0gG4YLcRujpKl+hRlcS6eqqF0KSipTfuE1Cq+xgJ6o8oW72KmOPbMTM0OaeBvzz+FA0vtr7Piirh+rYa19nWfbbx5ahGxaYN9pQjiOVsiLSInmgmADIiuuPUp1bT7GOk8OkmaxXvFUmR5dpOEM0wcRzKlbsENkP9gCrvoYe0fvT+me3A3aiflM1YoBKYjErFWJ03oWz9fmhsyBhURspVav5A+hlFXAWO4kdCTFdKZqkxaLVQHS/ZHPeRMrnZbDdnowaEAnFPXDkT9qzs4oznNeyYnweoZ68kO1oVgk+odJl7wdourp0iOgU7GChwRNTy/xt8SoA+ULbwg8NpGPwIDAQAB",
+  "minimum_chrome_version": "116"
+}

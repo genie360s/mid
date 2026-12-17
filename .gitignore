@@ -1,0 +1,17 @@
+# Never versioned: vendor files, extracted or original (no redistribution)
+*.exe
+*.dmg
+_target/
+# Never versioned: bulk analysis output (disassembler projects, full exports)
+_work/
+# Never versioned: build output and local tool caches
+**/target/
+**/node_modules/
+**/.lake/
+**/dist/
+**/build/
+.DS_Store
+
+research/
+reference/
+idman643build20/
