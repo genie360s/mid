@@ -220,10 +220,13 @@ async fn sidecar_is_kept_until_the_scan_has_finished() {
     );
     tokio::time::sleep(Duration::from_millis(500)).await; // transfer done, scanner still running
     assert!(
-        part.exists() && sidecar.exists(),
-        "mid-scan: part={} sidecar={}",
         part.exists(),
-        sidecar.exists()
+        "mid-scan: the transferred file is still under its working name"
+    );
+    let state = mid_core::resume::DownloadState::load(&sidecar).expect("mid-scan: sidecar present");
+    assert!(
+        state.is_complete(),
+        "the sidecar must record the transfer as complete: {state:?}"
     );
 
     let path = download.await.unwrap().unwrap();

@@ -405,6 +405,10 @@ impl Downloader {
                 "incomplete: {done}/{size} bytes; rerun to resume"
             )));
         }
+        // Record the finished state explicitly — the periodic saver may never have run on a
+        // fast transfer. Delivery (screening) comes next and can take a while; if the process
+        // dies meanwhile, this is what lets the next start skip straight to delivery.
+        let _ = DownloadState::new(info, size, snapshot).save(state_path);
         Ok(())
     }
 
