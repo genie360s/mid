@@ -295,18 +295,121 @@ pub fn open_extensions_page(id: &str) -> Result<()> {
 
 /// Be the native-messaging host: read framed messages from the browser on stdin, forward each
 /// to the running mid host (the desktop app or the daemon) over loopback IPC, and write the
-/// reply to stdout. Blocking — a short-lived process the browser launches per message.
+/// reply to stdout. Blocking: a short-lived process the browser launches per message. A
+/// download handed over while mid is closed starts it first (see [`launch_plan`]).
 pub fn bridge(data_dir: &Path) -> Result<()> {
-    let info = ipc::read_info(&ipc::ipc_path(data_dir)).ok();
+    let mut info = ipc::read_info(&ipc::ipc_path(data_dir)).ok();
     let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
-    nmh::serve(stdin.lock(), stdout.lock(), |msg| match (&info, msg) {
-        // Only what a browser legitimately needs crosses this bridge.
-        (Some(i), msg @ (HostMessage::Capture(_) | HostMessage::Ping { .. })) => {
-            ipc::send(i, &msg).unwrap_or_else(|_| HostReply::error("mid is not running"))
+    nmh::serve(stdin.lock(), stdout.lock(), |msg| {
+        let reply = reply_via(info.clone(), msg, || start_host(data_dir));
+        // A host started for this message serves the next one too.
+        if info.is_none() {
+            info = ipc::read_info(&ipc::ipc_path(data_dir)).ok();
         }
-        (None, _) => HostReply::error("mid is not running"),
-        (Some(_), _) => HostReply::error("not available to browser extensions"),
+        reply
     })
+}
+
+/// What starts mid when a browser needs it and nothing is serving.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    /// The desktop app (run with no arguments).
+    App(PathBuf),
+    /// This `mid` CLI, as `mid daemon --detach`.
+    Daemon(PathBuf),
+}
+
+/// Prefer the desktop app: `exe` itself when it is the app, else the app the installer puts
+/// next to the CLI's `bin` folder; with no app installed, the CLI's background daemon.
+pub fn launch_plan(exe: &Path) -> Launch {
+    let app_name = format!("mid-app{}", std::env::consts::EXE_SUFFIX);
+    if exe.file_name().is_some_and(|n| n == app_name.as_str()) {
+        return Launch::App(exe.to_path_buf());
+    }
+    match exe
+        .parent()
+        .and_then(Path::parent)
+        .map(|d| d.join(&app_name))
+    {
+        Some(app) if app.is_file() => Launch::App(app),
+        _ => Launch::Daemon(exe.to_path_buf()),
+    }
+}
+
+/// Whether `msg` is real work worth starting mid for. A ping is not: the extension pings at
+/// every browser start, and that must not open the mid window.
+fn needs_host(msg: &HostMessage) -> bool {
+    matches!(msg, HostMessage::Capture(_))
+}
+
+/// The reply to one browser message: forwarded to the running host, or (for real work, when
+/// nothing answers) to one `start` brings up. Only what a browser legitimately needs crosses.
+fn reply_via(
+    info: Option<ipc::IpcInfo>,
+    msg: HostMessage,
+    start: impl FnOnce() -> Option<ipc::IpcInfo>,
+) -> HostReply {
+    if !matches!(msg, HostMessage::Capture(_) | HostMessage::Ping { .. }) {
+        return HostReply::error("not available to browser extensions");
+    }
+    if let Some(reply) = info.and_then(|i| ipc::send(&i, &msg).ok()) {
+        return reply;
+    }
+    if !needs_host(&msg) {
+        return HostReply::error("mid is not running");
+    }
+    start()
+        .and_then(|i| ipc::send(&i, &msg).ok())
+        .unwrap_or_else(|| HostReply::error("mid is not running"))
+}
+
+/// Start mid per [`launch_plan`] and wait until it serves IPC.
+fn start_host(data_dir: &Path) -> Option<ipc::IpcInfo> {
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe().ok()?;
+    let command = || {
+        let mut cmd = match launch_plan(&exe) {
+            Launch::App(app) => Command::new(app),
+            Launch::Daemon(cli) => {
+                let mut cmd = Command::new(cli);
+                cmd.args(["daemon", "--detach"]);
+                cmd
+            }
+        };
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd
+    };
+    #[cfg(windows)]
+    let spawned = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        // The browser runs its native host in a job it may close with the host; break away so
+        // mid outlives this short-lived bridge. Some jobs forbid that: then start it inside.
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+        command()
+            .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+            .spawn()
+            .or_else(|_| command().creation_flags(flags).spawn())
+    };
+    #[cfg(not(windows))]
+    let spawned = command().spawn();
+    if let Err(e) = spawned {
+        tracing::warn!(target: "mid_core::browser", error = %e, "could not start mid");
+        return None;
+    }
+    // ponytail: waits at most 10 s for mid to come up; a cold start on a slow disk that takes
+    // longer loses this one download (the browser keeps it). Lengthen if that is ever seen.
+    let rendezvous = ipc::ipc_path(data_dir);
+    for _ in 0..100 {
+        if ipc::is_alive(&rendezvous) {
+            return ipc::read_info(&rendezvous).ok();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -420,5 +523,76 @@ mod tests {
         std::fs::write(&manifest, "{}").unwrap();
         remove_manifest_file(dir.path());
         assert!(!manifest.exists());
+    }
+
+    fn exe_name(stem: &str) -> String {
+        format!("{stem}{}", std::env::consts::EXE_SUFFIX)
+    }
+
+    #[test]
+    fn launch_plan_prefers_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join(exe_name("mid-app"));
+        let cli = dir.path().join("bin").join(exe_name("mid"));
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, b"").unwrap();
+        assert_eq!(
+            launch_plan(&cli),
+            Launch::Daemon(cli.clone()),
+            "no app installed"
+        );
+        std::fs::write(&app, b"").unwrap();
+        assert_eq!(
+            launch_plan(&cli),
+            Launch::App(app.clone()),
+            "the installer's layout"
+        );
+        assert_eq!(
+            launch_plan(&app),
+            Launch::App(app.clone()),
+            "the app is the host"
+        );
+    }
+
+    fn capture_msg() -> HostMessage {
+        HostMessage::Capture(nmh::CaptureRequest {
+            url: "https://example.com/file.zip".into(),
+            filename: None,
+            referrer: None,
+            cookies: None,
+            user_agent: Some("Mozilla/5.0".into()),
+            quality: Default::default(),
+            verify: false,
+            expect_size: None,
+        })
+    }
+
+    #[test]
+    fn ping_never_launches() {
+        let ping = HostMessage::Ping {
+            browser: Some("edge".into()),
+        };
+        let reply = reply_via(None, ping, || panic!("a ping must not start mid"));
+        assert_eq!(reply, HostReply::error("mid is not running"));
+    }
+
+    #[test]
+    fn bridge_reply_when_host_never_comes_up() {
+        let mut tried = false;
+        let reply = reply_via(None, capture_msg(), || {
+            tried = true;
+            None
+        });
+        assert!(tried, "a download starts mid");
+        assert_eq!(reply, HostReply::error("mid is not running"));
+    }
+
+    #[test]
+    fn the_bridge_only_carries_what_a_browser_needs() {
+        let reply = reply_via(None, HostMessage::Shutdown, || panic!("never started"));
+        assert_eq!(
+            reply,
+            HostReply::error("not available to browser extensions")
+        );
     }
 }
