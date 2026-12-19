@@ -306,14 +306,20 @@ pub enum Verdict {
     Connected,
 }
 
-/// mid's extension in one profile's `Preferences` / `Secure Preferences` JSON: `None` when it
-/// is not there (or the file is not readable JSON).
-pub fn extension_in_prefs(json: &str) -> Option<ExtensionState> {
+/// mid's extension in the `Preferences` / `Secure Preferences` JSON of the profile folder
+/// `profile`: `None` when it is not there, its folder is gone (browsers keep the entry of an
+/// unpacked extension that was moved or deleted, but do not load it), or the file is not JSON.
+pub fn extension_in_prefs(json: &str, profile: &Path) -> Option<ExtensionState> {
     let prefs: serde_json::Value = serde_json::from_str(json).ok()?;
     let me = prefs
         .get("extensions")?
         .get("settings")?
         .get(EXTENSION_ID)?;
+    // Unpacked: an absolute path. From a store: relative to the profile's Extensions folder.
+    let folder = profile.join("Extensions").join(me.get("path")?.as_str()?);
+    if !folder.join("manifest.json").is_file() {
+        return None;
+    }
     // `disable_reasons` is a list in current Chromium, a bitmask in older builds; older
     // builds also mark a disabled extension with `state: 0`.
     let disabled = match me.get("disable_reasons") {
@@ -343,21 +349,28 @@ pub fn extension_state(user_data: &Path) -> ExtensionState {
             let name = name.to_string_lossy();
             name == "Default" || name.starts_with("Profile ")
         })
-        .flat_map(|e| ["Secure Preferences", "Preferences"].map(|f| e.path().join(f)))
-        .filter_map(|file| std::fs::read_to_string(file).ok())
-        .filter_map(|json| extension_in_prefs(&json))
+        .flat_map(|e| ["Secure Preferences", "Preferences"].map(|f| (e.path(), f)))
+        .filter_map(|(profile, f)| {
+            let json = std::fs::read_to_string(profile.join(f)).ok()?;
+            extension_in_prefs(&json, &profile)
+        })
         .max()
         .unwrap_or(ExtensionState::NotLoaded)
 }
 
+/// How long a check-in outranks the profile files: browsers write those up to ~10 s late.
+pub const CHECK_IN_FRESH_SECS: u64 = 30;
+
 /// The profile files say whether the extension is there and on; only a check-in proves it
-/// reaches mid. A check-in from an extension since removed counts for nothing.
-pub fn verdict(state: ExtensionState, checked_in: bool) -> Verdict {
+/// reaches mid. `checked_in` is how many seconds ago it last did. A check-in fresher than the
+/// files wins; an old one from an extension since removed counts for nothing.
+pub fn verdict(state: ExtensionState, checked_in: Option<u64>) -> Verdict {
     match (state, checked_in) {
+        (_, Some(age)) if age <= CHECK_IN_FRESH_SECS => Verdict::Connected,
         (ExtensionState::NotLoaded, _) => Verdict::NotLoaded,
         (ExtensionState::TurnedOff, _) => Verdict::TurnedOff,
-        (ExtensionState::Loaded, false) => Verdict::NotReaching,
-        (ExtensionState::Loaded, true) => Verdict::Connected,
+        (ExtensionState::Loaded, None) => Verdict::NotReaching,
+        (ExtensionState::Loaded, Some(_)) => Verdict::Connected,
     }
 }
 
@@ -370,9 +383,13 @@ pub struct BrowserCheck {
     pub verdict: Verdict,
 }
 
-/// The setup check for every installed browser. `seen` lists the browsers whose extension has
-/// checked in (`Host::extensions_seen`). Windows only, like the card: empty elsewhere.
-pub fn check_setup(seen: &[String]) -> Vec<BrowserCheck> {
+/// The setup check for every installed browser. `check_ins` maps each browser whose extension
+/// checked in to when it last did, in Unix seconds (`Host::extension_check_ins`). Windows
+/// only, like the card: empty elsewhere.
+pub fn check_setup(check_ins: &std::collections::BTreeMap<String, u64>) -> Vec<BrowserCheck> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
         return Vec::new();
     };
@@ -387,7 +404,7 @@ pub fn check_setup(seen: &[String]) -> Vec<BrowserCheck> {
                 id: b.id,
                 name: b.name,
                 page: b.page,
-                verdict: verdict(state, seen.iter().any(|id| id == b.id)),
+                verdict: verdict(state, check_ins.get(b.id).map(|t| now.saturating_sub(*t))),
             }
         })
         .collect()
@@ -628,30 +645,52 @@ mod tests {
         format!(r#"{{"extensions":{{"settings":{{{settings}}}}}}}"#)
     }
 
+    /// A prefs entry for mid's extension, loaded from `folder`, plus `fields`.
+    fn me(folder: &Path, fields: &str) -> String {
+        let path = serde_json::to_string(&folder.display().to_string()).unwrap();
+        let comma = if fields.is_empty() { "" } else { "," };
+        prefs_with(&format!(
+            r#""{EXTENSION_ID}":{{"path":{path}{comma}{fields}}}"#
+        ))
+    }
+
+    /// A folder holding an extension, as the user dragged it in.
+    fn unpacked(dir: &Path) -> PathBuf {
+        let folder = dir.join("extension");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("manifest.json"), "{}").unwrap();
+        folder
+    }
+
     #[test]
     fn extension_state_in_one_prefs_file() {
-        let me = |body: &str| prefs_with(&format!(r#""{EXTENSION_ID}":{body}"#));
-        let read = |json: &str| extension_in_prefs(json);
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let ext = unpacked(profile);
+        let read = |json: &str| extension_in_prefs(json, profile);
         assert_eq!(
-            read(&me(r#"{"disable_reasons":[]}"#)),
+            read(&me(&ext, r#""disable_reasons":[]"#)),
             Some(ExtensionState::Loaded)
         );
-        assert_eq!(read(&me(r#"{"location":4}"#)), Some(ExtensionState::Loaded));
         assert_eq!(
-            read(&me(r#"{"disable_reasons":[1]}"#)),
+            read(&me(&ext, r#""location":4"#)),
+            Some(ExtensionState::Loaded)
+        );
+        assert_eq!(
+            read(&me(&ext, r#""disable_reasons":[1]"#)),
             Some(ExtensionState::TurnedOff)
         );
         assert_eq!(
-            read(&me(r#"{"disable_reasons":2}"#)),
+            read(&me(&ext, r#""disable_reasons":2"#)),
             Some(ExtensionState::TurnedOff),
             "older bitmask"
         );
         assert_eq!(
-            read(&me(r#"{"disable_reasons":0}"#)),
+            read(&me(&ext, r#""disable_reasons":0"#)),
             Some(ExtensionState::Loaded)
         );
         assert_eq!(
-            read(&me(r#"{"state":0}"#)),
+            read(&me(&ext, r#""state":0"#)),
             Some(ExtensionState::TurnedOff),
             "older builds"
         );
@@ -660,48 +699,76 @@ mod tests {
         assert_eq!(read("not json"), None);
     }
 
+    /// The browser keeps the entry of an unpacked extension whose folder was moved or deleted,
+    /// but does not load it: that is "not loaded", not something to reload.
+    #[test]
+    fn an_extension_whose_folder_is_gone_is_not_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let gone = profile.join("moved-away");
+        assert_eq!(extension_in_prefs(&me(&gone, ""), profile), None);
+        let no_path = prefs_with(&format!(r#""{EXTENSION_ID}":{{"location":4}}"#));
+        assert_eq!(extension_in_prefs(&no_path, profile), None);
+        // A store-style relative path is under the profile's Extensions folder.
+        unpacked(&profile.join("Extensions").join(EXTENSION_ID));
+        let rel = format!("{EXTENSION_ID}/extension");
+        assert_eq!(
+            extension_in_prefs(&me(Path::new(&rel), ""), profile),
+            Some(ExtensionState::Loaded)
+        );
+    }
+
     #[test]
     fn the_best_profile_wins() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        let ext = unpacked(root);
         assert_eq!(
             extension_state(&root.join("missing")),
             ExtensionState::NotLoaded
         );
         assert_eq!(extension_state(root), ExtensionState::NotLoaded);
-        let put = |profile: &str, file: &str, body: &str| {
+        let put = |profile: &str, file: &str, fields: &str| {
             std::fs::create_dir_all(root.join(profile)).unwrap();
-            let json = prefs_with(&format!(r#""{EXTENSION_ID}":{body}"#));
-            std::fs::write(root.join(profile).join(file), json).unwrap();
+            std::fs::write(root.join(profile).join(file), me(&ext, fields)).unwrap();
         };
-        put("Crashpad", "Preferences", r#"{"disable_reasons":[]}"#);
+        put("Crashpad", "Preferences", r#""disable_reasons":[]"#);
         assert_eq!(
             extension_state(root),
             ExtensionState::NotLoaded,
             "not a profile"
         );
-        put(
-            "Default",
-            "Secure Preferences",
-            r#"{"disable_reasons":[1]}"#,
-        );
+        put("Default", "Secure Preferences", r#""disable_reasons":[1]"#);
         assert_eq!(extension_state(root), ExtensionState::TurnedOff);
-        put("Profile 2", "Preferences", r#"{"disable_reasons":[]}"#);
+        put("Profile 2", "Preferences", r#""disable_reasons":[]"#);
         assert_eq!(extension_state(root), ExtensionState::Loaded);
     }
 
     #[test]
     fn verdict_combines_profile_state_and_check_in() {
         use ExtensionState::*;
-        assert_eq!(verdict(NotLoaded, false), Verdict::NotLoaded);
+        let old = Some(CHECK_IN_FRESH_SECS + 1);
+        assert_eq!(verdict(NotLoaded, None), Verdict::NotLoaded);
         assert_eq!(
-            verdict(NotLoaded, true),
+            verdict(NotLoaded, old),
             Verdict::NotLoaded,
             "removed after checking in"
         );
-        assert_eq!(verdict(TurnedOff, true), Verdict::TurnedOff);
-        assert_eq!(verdict(Loaded, false), Verdict::NotReaching);
-        assert_eq!(verdict(Loaded, true), Verdict::Connected);
+        assert_eq!(verdict(TurnedOff, old), Verdict::TurnedOff);
+        assert_eq!(verdict(Loaded, None), Verdict::NotReaching);
+        assert_eq!(verdict(Loaded, old), Verdict::Connected);
+    }
+
+    /// Browsers write their profile files up to ~10 s late, while the check-in arrives at once:
+    /// a fresh check-in wins over a file that does not show the extension yet.
+    #[test]
+    fn a_fresh_check_in_beats_a_profile_file_not_written_yet() {
+        use ExtensionState::*;
+        assert_eq!(verdict(NotLoaded, Some(1)), Verdict::Connected);
+        assert_eq!(
+            verdict(TurnedOff, Some(CHECK_IN_FRESH_SECS)),
+            Verdict::Connected
+        );
     }
 
     /// Uninstalling removes the manifest file the registry keys pointed at, not just the keys.

@@ -357,7 +357,7 @@ function checkLine(c) {
   const says = {
     not_loaded: `<span class="text-mid-faint">○ Not loaded yet: do steps 1 and 2</span>`,
     turned_off: `<span class="text-mid-warn">● Turned off:</span> at ${page}, turn on Developer mode and switch mid on`,
-    not_reaching: `<span class="text-mid-warn">● Loaded, but not reaching mid:</span> keep mid open, then click Reload on mid at ${page}`,
+    not_reaching: `<span class="text-mid-warn">● Loaded, but not reaching mid:</span> keep mid open, then click Reload (↻) on mid at ${page}`,
     connected: `<span class="text-mid-accent">✓ Connected</span>`,
   }[c.verdict] || esc(c.verdict);
   return `<div class="flex flex-wrap items-center gap-2"><span class="w-32 text-mid-text">${esc(c.name)}</span>${says}</div>`;
@@ -410,7 +410,11 @@ async function showSetupCard(force = false) {
 
   clearInterval(setupTimer);
   // ponytail: polls every 2 s while the card is open; push an event instead if it ever matters.
-  const showCheck = (checks) => { $("#setup-check", card).innerHTML = (checks || []).map(checkLine).join(""); };
+  let shown = "";
+  const showCheck = (checks) => { // redraw only on change: keeps a chip's "Copied" and focus
+    const html = (checks || []).map(checkLine).join("");
+    if (html !== shown) $("#setup-check", card).innerHTML = shown = html;
+  };
   showCheck(await call("check_setup"));
   setupTimer = setInterval(async () => {
     const [now, checks] = await Promise.all([call("browser_setup"), call("check_setup")]);

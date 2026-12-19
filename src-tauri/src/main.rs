@@ -283,8 +283,8 @@ fn copy_extensions_page(id: String) -> Result<String, String> {
 /// the UI thread; the card polls it every 2 s while it is open.
 #[tauri::command]
 async fn check_setup(host: App<'_>) -> Result<Vec<mid_core::browser::BrowserCheck>, String> {
-    let seen = host.extensions_seen();
-    tauri::async_runtime::spawn_blocking(move || mid_core::browser::check_setup(&seen))
+    let check_ins = host.extension_check_ins();
+    tauri::async_runtime::spawn_blocking(move || mid_core::browser::check_setup(&check_ins))
         .await
         .map_err(|e| e.to_string())
 }
