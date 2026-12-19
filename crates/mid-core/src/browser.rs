@@ -205,7 +205,7 @@ pub fn bridge(data_dir: &Path) -> Result<()> {
     let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
     nmh::serve(stdin.lock(), stdout.lock(), |msg| match (&info, msg) {
         // Only what a browser legitimately needs crosses this bridge.
-        (Some(i), msg @ (HostMessage::Capture(_) | HostMessage::Ping)) => {
+        (Some(i), msg @ (HostMessage::Capture(_) | HostMessage::Ping { .. })) => {
             ipc::send(i, &msg).unwrap_or_else(|_| HostReply::error("mid is not running"))
         }
         (None, _) => HostReply::error("mid is not running"),

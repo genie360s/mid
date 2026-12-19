@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::manager::{DownloadEntry, DownloadStatus};
 use crate::queue::Queue;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Bump on incompatible schema changes.
@@ -57,6 +58,9 @@ pub struct Store {
     pub downloads: Vec<DownloadEntry>,
     pub queues: Vec<Queue>,
     pub settings: Settings,
+    /// Browsers whose mid extension has checked in: browser id -> unix seconds last seen.
+    #[serde(default)]
+    pub extensions: BTreeMap<String, u64>,
     /// Downloads that were mid-flight when the store was last saved (filled by [`Store::load`],
     /// never persisted). The host resumes these on startup.
     #[serde(skip)]
@@ -70,6 +74,7 @@ impl Default for Store {
             downloads: Vec::new(),
             queues: Vec::new(),
             settings: Settings::default(),
+            extensions: BTreeMap::new(),
             interrupted: Vec::new(),
         }
     }

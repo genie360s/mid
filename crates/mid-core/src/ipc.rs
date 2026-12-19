@@ -67,7 +67,12 @@ pub fn remove_info(path: &Path, token: &str) {
 
 /// True if a host is answering on the rendezvous at `path` (stale files answer nothing).
 pub fn is_alive(path: &Path) -> bool {
-    read_info(path).is_ok_and(|i| matches!(send(&i, &HostMessage::Ping), Ok(HostReply::Pong)))
+    read_info(path).is_ok_and(|i| {
+        matches!(
+            send(&i, &HostMessage::Ping { browser: None }),
+            Ok(HostReply::Pong)
+        )
+    })
 }
 
 /// Read the rendezvous file (the app must be running and have written it).
@@ -294,7 +299,7 @@ mod tests {
             port,
             token: "wrong-token".into(),
         };
-        let r = send(&info, &HostMessage::Ping).unwrap();
+        let r = send(&info, &HostMessage::Ping { browser: None }).unwrap();
         assert_eq!(r, HostReply::error("bad token"));
         server.join().unwrap();
     }

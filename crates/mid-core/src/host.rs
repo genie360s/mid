@@ -16,6 +16,7 @@ use crate::queue::Queue;
 use crate::ratelimit::RateLimiter;
 use crate::site::{is_video_site, Quality, NOT_INSTALLED};
 use crate::store::{store_path, Settings, Store, STORE_VERSION};
+use std::collections::BTreeMap;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,12 +41,29 @@ pub fn data_dir(os_default: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The id recorded when an extension checked in from a browser it did not name.
+const GENERIC_BROWSER: &str = "browser";
+
+/// The id a ping's (untrusted) browser name is recorded under: one of the browsers mid knows,
+/// or the generic id, so nothing the sender chose is stored verbatim.
+pub fn browser_id(raw: &str) -> &'static str {
+    match raw {
+        "edge" => "edge",
+        "chrome" => "chrome",
+        "brave" => "brave",
+        "chromium" => "chromium",
+        _ => GENERIC_BROWSER,
+    }
+}
+
 /// A running host. Shared behind an [`Arc`]; all methods take `&self`.
 pub struct Host {
     pub manager: Manager,
     pub limiter: Arc<RateLimiter>,
     pub settings: Mutex<Settings>,
     pub queues: Mutex<Vec<Queue>>,
+    /// Browsers whose extension has checked in (see [`Host::extensions_seen`]).
+    extensions: Mutex<BTreeMap<String, u64>>,
     data_dir: PathBuf,
     /// Where downloads go when neither the request nor the settings name a directory.
     fallback_dir: PathBuf,
@@ -89,6 +107,7 @@ impl Host {
             limiter,
             settings: Mutex::new(settings),
             queues: Mutex::new(store.queues),
+            extensions: Mutex::new(store.extensions),
             data_dir: data_dir.to_path_buf(),
             fallback_dir,
             yields,
@@ -139,6 +158,7 @@ impl Host {
             downloads: self.manager.list(),
             queues: self.queues.lock().unwrap().clone(),
             settings: self.settings.lock().unwrap().clone(),
+            extensions: self.extensions.lock().unwrap().clone(),
             interrupted: Vec::new(),
         };
         if let Err(e) = store.save(&store_path(&self.data_dir)) {
@@ -276,6 +296,31 @@ impl Host {
         }
     }
 
+    /// Browsers whose mid extension has checked in, by id (`edge`, `chrome`, `brave`,
+    /// `chromium`, or `browser` when the browser is not known), sorted.
+    pub fn extensions_seen(&self) -> Vec<String> {
+        self.extensions.lock().unwrap().keys().cloned().collect()
+    }
+
+    fn checked_in(&self, id: &str) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let changed = {
+            let mut seen = self.extensions.lock().unwrap();
+            let changed = !seen.contains_key(id)
+                || (id != GENERIC_BROWSER && seen.contains_key(GENERIC_BROWSER));
+            if id != GENERIC_BROWSER {
+                seen.remove(GENERIC_BROWSER);
+            }
+            seen.insert(id.to_string(), now);
+            changed
+        };
+        if changed {
+            self.save();
+        }
+    }
+
     /// Answer one IPC request.
     pub fn handle(&self, msg: HostMessage) -> HostReply {
         let done = |ok: bool, yes: &str, no: String| {
@@ -287,9 +332,21 @@ impl Host {
             }
         };
         match msg {
-            HostMessage::Ping => HostReply::Pong,
+            HostMessage::Ping { browser } => {
+                if let Some(b) = browser {
+                    self.checked_in(browser_id(&b));
+                }
+                HostReply::Pong
+            }
             _ if self.frozen.load(Ordering::SeqCst) => HostReply::error("mid is shutting down"),
-            HostMessage::Capture(req) => self.capture(req),
+            HostMessage::Capture(req) => {
+                // Only the extension sends a user agent; one from before pings existed still
+                // proves an extension is installed somewhere.
+                if req.user_agent.is_some() && self.extensions.lock().unwrap().is_empty() {
+                    self.checked_in(GENERIC_BROWSER);
+                }
+                self.capture(req)
+            }
             HostMessage::List => HostReply::Downloads {
                 downloads: self.manager.list(),
             },
