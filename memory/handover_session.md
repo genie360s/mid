@@ -34,9 +34,19 @@ First run on Windows. The 0.1.1 installer shipped no CLI and no extension folder
   captures while mid was closed) cannot both serve one store. (3) CI and `tauri dev` build
   `target/release/mid.exe` first: Tauri's build script refuses a missing bundled resource.
   Deferred minors are in the plan ledger summary in the PR.
-- Verified: card, green flip via a real bridge ping, folder and Edge buttons, PATH round trip,
-  browser detection, installer contents. NOT verified: installing the built setup.exe end to end,
-  a real extension load, bridge auto-start from inside Chrome's job object.
+- Verified end to end on Windows 11 (2026-12-19, real install over 0.1.1): silent install puts
+  0.1.2 + `bin\mid.exe` + `extension\` in place, appends `mid\bin` to PATH keeping REG_SZ (a
+  terminal started by Explorer runs `mid 0.1.2`), registers all four browsers. Headless real Brave
+  158 and Edge 159 loading the INSTALLED extension (throwaway profile, real registry) get `pong`;
+  with the app closed, Brave's `sendToMid` started mid-app, the file arrived byte-exact, and the
+  app outlived the killed browser (breakaway works). Silent uninstall removes keys, manifest,
+  PATH entry (PATH byte-identical to before) and keeps the store; reinstall keeps connections.
+- Open: loading the extension into the user's own Edge did not record a check-in (the same Edge
+  build reaches mid fine headless); not reproduced. Edge always refuses `edge://extensions` from
+  outside (4 ways tried), so the card's copy-and-paste is the floor.
+- Next (user asked): one-click copy of the address in the card; a "Check setup" verdict per
+  browser (not loaded / turned off / loaded but not reaching mid / connected) read from each
+  browser's Preferences.
 
 ## 2026-12-18 02:10:00 EAT — 0.1.2: YouTube and other video pages
 

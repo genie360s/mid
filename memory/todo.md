@@ -70,8 +70,10 @@ Roadmap and status for **mid**. `[x]` done & verified, `[~]` in progress, `[ ]` 
       Edge ignores it on the command line), shows the extension folder, turns green on check-in
 - [x] Extension pings mid with its browser on install/startup; mid remembers per browser
 - [x] Bridge starts mid when a download arrives and mid is closed; no console flashes
-- [ ] End-to-end on a real machine: install over 0.1.1, card -> load in Edge -> green, quit app ->
-      "Download with mid" starts it, reinstall keeps it connected, uninstall cleans keys/PATH
+- [x] End-to-end on a real machine: install over 0.1.1, PATH, real Brave/Edge reach mid, capture
+      with the app closed starts it, reinstall keeps it connected, uninstall cleans keys/PATH
+- [ ] Card: one-click copy of `edge://extensions`; "Check setup" verdict per browser
+- [ ] Why a check-in from loading the extension into the user's own Edge was not recorded
 - [ ] `register_if_missing` on Windows checks only the manifest file, not the registry keys
 - [ ] Register only browsers that are installed; offer yt-dlp/ffmpeg via winget
 
