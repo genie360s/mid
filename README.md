@@ -25,6 +25,15 @@ daemon, and a Chrome/Edge extension.
 
 ## Install
 
+**Windows:** download `mid_<version>_x64-setup.exe` from
+[Releases](https://github.com/genie360s/mid/releases) and run it. That is the whole setup: it
+installs the desktop app, puts the `mid` command on your PATH (open a new terminal) and
+registers mid with Chrome, Edge and Brave. The first time the app opens, a **Connect your
+browser** card walks you through the one step browsers do not let an installer do (loading
+the extension) and turns green when it is done. Uninstalling removes all of it again.
+
+**From source** (any platform; this is also how to run the checks):
+
 ```bash
 git clone https://github.com/genie360s/mid && cd mid
 ./scripts/install.sh                                                # macOS / Linux
@@ -39,7 +48,7 @@ tests, UI build), builds an optimized `mid`, installs it (`~/.local/bin`, or
 |---|---|
 | `--check` / `-Check` | run every check and stop — this is what CI runs |
 | `--service` / `-Service` | also start `mid daemon` at every login |
-| `--app` / `-App` | also build the desktop app bundle (`.dmg`, `.msi`, `.deb`, `.AppImage`) |
+| `--app` / `-App` | also build the desktop app bundle (`.dmg`, `-setup.exe`, `.deb`, `.AppImage`) |
 | `--skip-tests`, `--no-browser`, `--prefix DIR` | faster / narrower installs |
 
 Requires Rust (stable) and, for the UI and extension tests, Node 20+.
@@ -135,8 +144,13 @@ in flight at a handover — or at a reboot — resume by themselves.
 
 1. Nothing to do if you use the desktop app: it registers itself with your browsers every time
    it starts. Without the app, run `mid browser install` (the install script does this).
-2. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, choose
-   **Load unpacked** and select the `extension/` folder.
+2. Load the extension. **On Windows the app shows a Connect your browser card that does this
+   with you**: a button opens your browser's extensions page (turn on **Developer mode**
+   there), another shows the extension folder, which you drag onto that page; the card turns
+   green when the extension checks in. Elsewhere: open `chrome://extensions` or
+   `edge://extensions`, enable **Developer mode**, choose **Load unpacked** and select the
+   `extension/` folder. Browsers only install extensions on their own from their stores, so
+   this one step is by hand.
 3. Browse. When a page loads a video, audio file or an HLS/DASH stream, the toolbar icon shows
    a count; click it for the list — it also lists the large pictures the page is showing. Or
    hover a player or a large picture and press **Download with mid**. Right-click →
@@ -145,8 +159,8 @@ in flight at a handover — or at a reboot — resume by themselves.
    manager — 2 MB or more, archives, installers, disk images, video, audio — move from the
    browser to mid automatically; small files stay in the browser. A download the browser is
    already running can be moved by hand with **Move to mid**. mid first checks it can fetch
-   the very same file; if it cannot (mid closed, or a file behind your login) the browser
-   keeps the download.
+   the very same file; if it cannot (a file behind your login) the browser keeps the
+   download. If mid is closed, handing it a download starts it.
 
 To notice media the extension has to see the responses of every page you visit, so it asks
 for access to all sites; it looks at headers only. When you download something it tells mid —

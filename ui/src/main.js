@@ -336,6 +336,77 @@ async function showVideoSupport(root) {
   });
 }
 
+// ── Connect your browser ─────────────────────────────────────────────────────────
+// The browser does not let mid install its extension, so the app walks the user through the
+// two steps and watches for the extension's first ping (see `browser_setup`).
+let setupTimer = null;
+
+/** "Connected to Microsoft Edge" for the ids in `connected`, or plain "Connected". */
+function connectedLabel(s, ids) {
+  const names = ids.map((id) => s.browsers.find((b) => b.id === id)?.name).filter(Boolean);
+  return names.length ? `Connected to ${names.join(", ")}` : "Connected";
+}
+
+async function showSetupCard(force = false) {
+  const s = inTauri ? await call("browser_setup") : null;
+  if (!s?.supported) return;
+  if (s.connected.length && !force) return;
+  const card = $("#setup-card");
+  const before = new Set(s.connected);
+  const buttons = s.browsers.length
+    ? s.browsers.map((b) => `<button class="btn-ghost" data-browser="${esc(b.id)}">${esc(b.name)}</button>`).join(" ")
+    : `<span class="text-mid-faint">No Chrome, Edge or Brave found on this computer.</span>`;
+  card.innerHTML = `
+    <div class="flex items-center gap-2 text-sm font-medium">
+      <i data-lucide="link" class="w-4 h-4 text-mid-accent"></i> Connect your browser
+      <span class="flex-1"></span>
+      <span id="setup-state" class="text-xs font-normal text-mid-muted">○ waiting for the extension</span>
+      <button class="modal-x" data-setup-close aria-label="Hide"><i data-lucide="x" class="w-4 h-4"></i></button>
+    </div>
+    <ol class="mt-2 space-y-2 text-mid-muted">
+      <li class="flex flex-wrap items-center gap-2"><span>1. Open your browser's extensions page and turn on Developer mode</span> ${buttons}</li>
+      <li id="setup-paste" class="hidden pl-4 text-mid-faint"></li>
+      <li class="flex flex-wrap items-center gap-2"><span>2. Drag the extension folder onto that page</span>
+        <button class="btn-ghost" data-show-folder ${s.extension_dir ? "" : "disabled"}>Show extension folder</button></li>
+    </ol>`;
+  card.classList.remove("hidden");
+  render();
+  // Browsers may refuse their internal pages when asked from outside (Edge opens a new tab), so
+  // the address is also put on the clipboard to paste.
+  $$("[data-browser]", card).forEach((b) => b.addEventListener("click", async () => {
+    const page = await call("open_extensions_page", { id: b.dataset.browser });
+    if (!page) return;
+    const hint = $("#setup-paste", card); // the app put the address on the clipboard
+    hint.innerHTML = `Copied <b class="text-mid-text select-text">${esc(page)}</b>: paste it into the address bar if the page did not open.`;
+    hint.classList.remove("hidden");
+  }));
+  $("[data-show-folder]", card).addEventListener("click", () => call("show_extension_folder"));
+  const hide = () => { clearInterval(setupTimer); card.classList.add("hidden"); };
+  $("[data-setup-close]", card).addEventListener("click", hide);
+
+  clearInterval(setupTimer);
+  // ponytail: polls every 2 s while the card is open; push an event instead if it ever matters.
+  setupTimer = setInterval(async () => {
+    const now = await call("browser_setup");
+    const fresh = (now?.connected || []).filter((id) => !before.has(id));
+    if (!fresh.length) return;
+    clearInterval(setupTimer);
+    $("#setup-state", card).innerHTML = `<span class="text-mid-accent">✓ ${esc(connectedLabel(now, fresh))}</span>`;
+    logLine(`browser extension: ${connectedLabel(now, fresh).toLowerCase()}`);
+    setTimeout(hide, 3000);
+  }, 2000);
+}
+
+/** The "Browser extension" row in Options: status, and a way back to the card. */
+async function showExtensionStatus(root) {
+  const s = inTauri ? await call("browser_setup") : null;
+  if (!s?.supported) return;
+  $("#o-ext-box", root).classList.remove("hidden");
+  $("#o-ext-state", root).textContent = s.connected.length ? connectedLabel(s, s.connected).toLowerCase() : "not connected";
+  $("#o-ext", root).textContent = s.connected.length ? "Set up again" : "Set up";
+  $("#o-ext", root).addEventListener("click", () => { closeModal(); showSetupCard(true); });
+}
+
 function openOptions() {
   openModal("tpl-options", (root) => {
     $("#o-conn", root).value = settings.default_connections;
@@ -345,6 +416,7 @@ function openOptions() {
     $("#o-dir", root).value = settings.download_dir || "";
     $("#o-screen", root).checked = settings.safety?.enabled ?? true;
     showVideoSupport(root);
+    showExtensionStatus(root);
     $("#o-trusted", root).value = (settings.safety?.trusted_hosts || []).join(", ");
     $("#o-scanner", root).value = settings.safety?.scanner?.program || "";
     $("#o-scanner-args", root).value = (settings.safety?.scanner?.args || []).join(" ");
@@ -594,5 +666,6 @@ async function boot() {
     syncSpeedSelect();
   }
   renderAll();
+  showSetupCard();
 }
 boot();

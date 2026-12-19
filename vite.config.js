@@ -12,6 +12,9 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    // Cargo rebuilds the app under src-tauri/target while Vite runs; on Windows, watching the
+    // locked .exe there crashes Vite with EBUSY. The Rust side has its own watcher.
+    watch: { ignored: ["**/src-tauri/**"] },
   },
   build: {
     outDir: "ui/dist",

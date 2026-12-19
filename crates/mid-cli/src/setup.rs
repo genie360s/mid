@@ -70,7 +70,7 @@ pub fn install_browser() -> Result<()> {
 
 /// Undo [`install_browser`].
 pub fn uninstall_browser() -> Result<()> {
-    let browsers = browser::unregister(&config_dir()?);
+    let browsers = browser::unregister(&config_dir()?, &crate::data_dir());
     println!(
         "unregistered from {}",
         if browsers.is_empty() {
@@ -80,6 +80,141 @@ pub fn uninstall_browser() -> Result<()> {
         }
     );
     Ok(())
+}
+
+// ---- PATH (Windows: the installer runs `mid path install`, the uninstaller `uninstall`) ----
+
+/// Whether a PATH entry names `dir` (case-insensitive, ignoring a trailing backslash).
+fn same_dir(entry: &str, dir: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches('\\').to_lowercase();
+    norm(entry) == norm(dir)
+}
+
+/// `path` with `dir` appended, or `None` when it is already there. Every other entry is kept
+/// byte for byte (including `%VARS%`).
+pub fn path_with(path: &str, dir: &str) -> Option<String> {
+    if path.split(';').any(|e| same_dir(e, dir)) {
+        return None;
+    }
+    let kept = path.trim_end_matches(';');
+    Some(if kept.is_empty() {
+        dir.to_string()
+    } else {
+        format!("{kept};{dir}")
+    })
+}
+
+/// `path` without `dir`, or `None` when it was not there.
+pub fn path_without(path: &str, dir: &str) -> Option<String> {
+    let entries: Vec<&str> = path.split(';').collect();
+    let kept: Vec<&str> = entries
+        .iter()
+        .copied()
+        .filter(|e| !same_dir(e, dir))
+        .collect();
+    (kept.len() != entries.len()).then(|| kept.join(";"))
+}
+
+/// The folder this `mid` lives in, which is what goes on PATH.
+fn exe_dir() -> Result<PathBuf> {
+    Ok(exe()?
+        .parent()
+        .context("the mid executable has no folder")?
+        .to_path_buf())
+}
+
+/// Put this `mid` on the user's PATH.
+pub fn install_path() -> Result<()> {
+    let dir = exe_dir()?;
+    edit_user_path(|p| path_with(p, &dir.to_string_lossy()))?;
+    println!(
+        "{} is on your PATH (open a new terminal to use it)",
+        dir.display()
+    );
+    Ok(())
+}
+
+/// Take this `mid` off the user's PATH.
+pub fn uninstall_path() -> Result<()> {
+    let dir = exe_dir()?;
+    edit_user_path(|p| path_without(p, &dir.to_string_lossy()))?;
+    println!("{} is no longer on your PATH", dir.display());
+    Ok(())
+}
+
+/// Rewrite the per-user PATH (`HKCU\Environment`, the raw value, unexpanded, written back with
+/// the registry type it had so `%VARS%` keep their meaning) with `change`, then tell running
+/// programs the environment changed.
+#[cfg(windows)]
+fn edit_user_path(change: impl FnOnce(&str) -> Option<String>) -> Result<()> {
+    if edit_path_value("Environment", change)? {
+        broadcast_environment_change();
+    }
+    Ok(())
+}
+
+/// Rewrite the `Path` value of `HKCU\<subkey>` with `change`; `true` when it changed. Read and
+/// written as UTF-16 with the type it had; any read error stops here, before anything is written.
+#[cfg(windows)]
+fn edit_path_value(subkey: &str, change: impl FnOnce(&str) -> Option<String>) -> Result<bool> {
+    use mid_core::registry::{self, Kind, Root};
+    // No user PATH yet is an empty one, created as the type Windows itself uses.
+    let (kind, current) = registry::read(Root::CurrentUser, subkey, Some("Path"))
+        .with_context(|| format!(r"could not read HKCU\{subkey}\Path"))?
+        .unwrap_or((Kind::ExpandSz, String::new()));
+    let Some(new) = change(&current) else {
+        return Ok(false); // nothing to do
+    };
+    if new.is_empty() {
+        registry::delete_value(Root::CurrentUser, subkey, "Path")
+    } else {
+        registry::write(Root::CurrentUser, subkey, "Path", kind, &new)
+    }
+    .with_context(|| format!(r"could not write HKCU\{subkey}\Path"))?;
+    Ok(true)
+}
+
+#[cfg(not(windows))]
+fn edit_user_path(change: impl FnOnce(&str) -> Option<String>) -> Result<()> {
+    let _ = change;
+    println!("add {} to PATH in your shell profile", exe_dir()?.display());
+    Ok(())
+}
+
+/// `WM_SETTINGCHANGE` "Environment": Explorer re-reads the user environment, so terminals
+/// opened after this see the new PATH without signing out.
+#[cfg(windows)]
+fn broadcast_environment_change() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendMessageTimeoutW(
+            hwnd: isize,
+            msg: u32,
+            wparam: usize,
+            lparam: *const u16,
+            flags: u32,
+            timeout_ms: u32,
+            result: *mut usize,
+        ) -> isize;
+    }
+    const HWND_BROADCAST: isize = 0xffff;
+    const WM_SETTINGCHANGE: u32 = 0x001A;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    let name: Vec<u16> = "Environment\0".encode_utf16().collect();
+    let mut result = 0usize;
+    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; `result` is a
+    // valid out pointer. The call only posts a notification.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            name.as_ptr(),
+            SMTO_ABORTIFHUNG,
+            5000,
+            &mut result,
+        );
+    }
 }
 
 // ---- background service (start `mid daemon` at login) ----
@@ -257,5 +392,70 @@ mod tests {
         assert!(
             systemd_unit(exe, Some(Path::new("/d"))).contains("Environment=\"MID_DATA_DIR=/d\"")
         );
+    }
+
+    #[cfg(windows)]
+    struct TestKey(String);
+    #[cfg(windows)]
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            let _ = mid_core::registry::delete_tree(mid_core::registry::Root::CurrentUser, &self.0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editing_the_path_keeps_non_ascii_entries_and_the_type() {
+        use mid_core::registry::{read, write, Kind, Root};
+        let key = TestKey(format!(r"Software\mid-test-{}-path", std::process::id()));
+        let before = r"C:\Users\José\bin;%USERPROFILE%\tools";
+        write(Root::CurrentUser, &key.0, "Path", Kind::ExpandSz, before).unwrap();
+        assert!(edit_path_value(&key.0, |p| path_with(p, r"C:\mid\bin")).unwrap());
+        assert_eq!(
+            read(Root::CurrentUser, &key.0, Some("Path")).unwrap(),
+            Some((Kind::ExpandSz, format!(r"{before};C:\mid\bin")))
+        );
+        assert!(edit_path_value(&key.0, |p| path_without(p, r"C:\mid\bin")).unwrap());
+        assert_eq!(
+            read(Root::CurrentUser, &key.0, Some("Path")).unwrap(),
+            Some((Kind::ExpandSz, before.to_string()))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_path_is_created_expandable() {
+        use mid_core::registry::{read, Kind, Root};
+        let key = TestKey(format!(r"Software\mid-test-{}-newpath", std::process::id()));
+        assert!(edit_path_value(&key.0, |p| path_with(p, r"C:\mid\bin")).unwrap());
+        assert_eq!(
+            read(Root::CurrentUser, &key.0, Some("Path")).unwrap(),
+            Some((Kind::ExpandSz, r"C:\mid\bin".to_string()))
+        );
+    }
+
+    #[test]
+    fn path_with_appends_once() {
+        let mid = r"C:\mid\bin";
+        assert_eq!(
+            path_with(r"C:\a;%USERPROFILE%\b", mid).as_deref(),
+            Some(r"C:\a;%USERPROFILE%\b;C:\mid\bin")
+        );
+        assert_eq!(
+            path_with(r"C:\a;", mid).as_deref(),
+            Some(r"C:\a;C:\mid\bin")
+        );
+        assert_eq!(path_with("", mid).as_deref(), Some(mid));
+        assert_eq!(path_with(r"c:\MID\bin\;C:\a", mid), None, "already there");
+    }
+
+    #[test]
+    fn path_without_removes_only_mid() {
+        let mid = r"C:\mid\bin";
+        assert_eq!(
+            path_without(r"C:\a;C:\mid\bin\;%X%", mid).as_deref(),
+            Some(r"C:\a;%X%")
+        );
+        assert_eq!(path_without(r"C:\a;%X%", mid), None, "not there");
     }
 }

@@ -65,8 +65,8 @@ may not read those folders, and a host launched from one hangs behind a permissi
 - Only `http`, `https` and `ftp` addresses are offered to mid.
 - A download moves **only after** mid has verified it can fetch the same file (it probes the
   address itself: an error, a login page, or a different size means "no") and has accepted
-  it. Otherwise — mid not running, not installed, or a file behind your login — the browser
-  just carries on. A small file the browser finished in the meantime is removed, so there is
+  it. If mid is closed, it is started first. Otherwise (mid not installed or unable to start,
+  or a file behind your login) the browser just carries on. A small file the browser finished in the meantime is removed, so there is
   never a second copy.
 
 ## Tests

@@ -49,8 +49,12 @@ pub struct CaptureRequest {
 pub enum HostMessage {
     /// "Download this with mid" — from the browser capture or `mid add`.
     Capture(CaptureRequest),
-    /// Liveness check.
-    Ping,
+    /// Liveness check. The extension also says which browser it runs in, so the app knows the
+    /// extension is installed there; the CLI leaves `browser` out.
+    Ping {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        browser: Option<String>,
+    },
     /// List all managed downloads (`mid list`).
     List,
     /// Pause a download (`mid pause <id>`).
@@ -163,6 +167,24 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn ping_parses_with_and_without_browser() {
+        let bare: HostMessage = serde_json::from_str(r#"{"type":"ping"}"#).unwrap();
+        assert_eq!(bare, HostMessage::Ping { browser: None });
+        let edge: HostMessage =
+            serde_json::from_str(r#"{"type":"ping","browser":"edge"}"#).unwrap();
+        assert_eq!(
+            edge,
+            HostMessage::Ping {
+                browser: Some("edge".into())
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&HostMessage::Ping { browser: None }).unwrap(),
+            r#"{"type":"ping"}"#
+        );
+    }
+
+    #[test]
     fn frame_roundtrip_and_prefix() {
         let msg = HostReply::ok("queued");
         let mut buf = Vec::new();
@@ -248,7 +270,7 @@ mod tests {
     fn serve_dispatches_each_message() {
         // Two framed requests: Ping, then a Capture.
         let mut input = Vec::new();
-        write_message(&mut input, &HostMessage::Ping).unwrap();
+        write_message(&mut input, &HostMessage::Ping { browser: None }).unwrap();
         write_message(
             &mut input,
             &HostMessage::Capture(CaptureRequest {
@@ -266,7 +288,7 @@ mod tests {
 
         let mut output = Vec::new();
         serve(Cursor::new(input), &mut output, |msg| match msg {
-            HostMessage::Ping => HostReply::Pong,
+            HostMessage::Ping { .. } => HostReply::Pong,
             HostMessage::Capture(_) => HostReply::ok("queued"),
             _ => HostReply::error("unhandled"),
         })

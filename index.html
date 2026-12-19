@@ -81,6 +81,9 @@
           </button>
         </div>
 
+        <!-- Connect your browser: shown until the extension checks in (filled by main.js) -->
+        <div id="setup-card" class="hidden mx-4 mt-3 rounded-lg border border-mid-accent/40 bg-mid-elevated p-3 text-xs shadow-premium" role="region" aria-label="Connect your browser"></div>
+
         <div id="detect-card" class="hidden mx-4 mt-3 rounded-lg border border-mid-border bg-mid-elevated p-3 text-xs shadow-premium"></div>
 
         <div class="flex items-center justify-between px-4 h-11 mt-1">
@@ -163,6 +166,9 @@
           <div class="rounded-lg border border-mid-border px-3 py-2 text-xs">
             <div class="flex items-center gap-2"><span class="flex-1">Video sites (YouTube and others): <b id="o-video-state">…</b></span><button id="o-video" class="btn-ghost">Turn on</button></div>
             <div id="o-video-note" class="mt-1 text-mid-faint">Downloads the open-source yt-dlp. Save only what you have the right to; some sites, YouTube included, forbid downloading in their terms.</div>
+          </div>
+          <div id="o-ext-box" class="hidden rounded-lg border border-mid-border px-3 py-2 text-xs">
+            <div class="flex items-center gap-2"><span class="flex-1">Browser extension: <b id="o-ext-state">…</b></span><button id="o-ext" class="btn-ghost">Set up again</button></div>
           </div>
           <label class="field"><span>Trusted download sites (programs from these, over HTTPS, are not held)</span><input id="o-trusted" type="text" spellcheck="false" placeholder="microsoft.com, apple.com" /></label>
           <div class="grid grid-cols-2 gap-3">

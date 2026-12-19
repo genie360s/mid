@@ -71,7 +71,10 @@ async fn ipc_capture_downloads_and_shutdown_stops_the_host() {
     let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (host, info) = open(data.path(), out.path());
 
-    assert_eq!(send(&info, HostMessage::Ping).await, HostReply::Pong);
+    assert_eq!(
+        send(&info, HostMessage::Ping { browser: None }).await,
+        HostReply::Pong
+    );
     assert!(ipc::is_alive(&ipc::ipc_path(data.path())));
 
     // Trust boundary: a non-fetchable URL is refused, and a hostile filename cannot leave the
@@ -213,6 +216,7 @@ async fn only_a_daemon_yields_to_the_desktop_app() {
         app.handle(HostMessage::Yield),
         HostReply::Error { .. }
     ));
+    app.close().await; // one host per data directory
 
     let daemon = Host::open(data.path(), out.path().to_path_buf(), true).unwrap();
     assert_eq!(daemon.handle(HostMessage::Yield), HostReply::ok("yielding"));
@@ -547,4 +551,73 @@ async fn video_downloads_use_the_configured_proxy() {
         "{calls}"
     );
     host.close().await;
+}
+
+// ---- which browsers' extensions checked in (drives the app's "Connect your browser" card) ----
+
+fn ping(browser: Option<&str>) -> HostMessage {
+    HostMessage::Ping {
+        browser: browser.map(String::from),
+    }
+}
+
+fn browser_capture() -> HostMessage {
+    let HostMessage::Capture(mut req) = capture("file:///not-fetchable".into(), None) else {
+        unreachable!()
+    };
+    req.user_agent = Some("Mozilla/5.0 Chrome/131".into());
+    HostMessage::Capture(req)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ping_with_a_browser_is_remembered_across_restarts() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let host = Host::open(data.path(), out.path().to_path_buf(), true).unwrap();
+    assert_eq!(host.handle(ping(Some("edge"))), HostReply::Pong);
+    assert_eq!(host.extensions_seen(), ["edge"]);
+    drop(host);
+    let again = Host::open(data.path(), out.path().to_path_buf(), true).unwrap();
+    assert_eq!(again.extensions_seen(), ["edge"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_browser_names_are_not_stored_verbatim() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let host = Host::open(data.path(), out.path().to_path_buf(), true).unwrap();
+    host.handle(ping(Some(&"x".repeat(500))));
+    assert_eq!(host.extensions_seen(), ["browser"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_capture_counts_as_checked_in() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let host = Host::open(data.path(), out.path().to_path_buf(), true).unwrap();
+    host.handle(ping(None)); // the CLI's liveness check
+    host.handle(capture("file:///not-fetchable".into(), None)); // the CLI: no user agent
+    assert!(host.extensions_seen().is_empty());
+    host.handle(browser_capture()); // an extension from before pings existed
+    assert_eq!(host.extensions_seen(), ["browser"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_generic_entry_gives_way_to_a_named_browser() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let host = Host::open(data.path(), out.path().to_path_buf(), true).unwrap();
+    host.handle(browser_capture());
+    host.handle(ping(Some("brave")));
+    assert_eq!(host.extensions_seen(), ["brave"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_host_on_the_same_data_is_refused_until_the_first_closes() {
+    // Two downloads captured while mid is closed each start mid: only one may serve.
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = Host::open(data.path(), out.path().to_path_buf(), false).unwrap();
+    let second = Host::open(data.path(), out.path().to_path_buf(), false);
+    assert!(
+        matches!(second, Err(mid_core::Error::AlreadyRunning)),
+        "a second host opened on live data"
+    );
+    first.close().await;
+    Host::open(data.path(), out.path().to_path_buf(), false).expect("free once the first closed");
 }

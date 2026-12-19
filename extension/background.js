@@ -57,8 +57,27 @@ function flash(result) {
   return result;
 }
 
+/** Which browser this is, named the way mid knows it (`edge`, `chrome`, `brave`, `chromium`). */
+function browserId() {
+  const brands = (navigator.userAgentData?.brands || []).map((b) => b.brand);
+  if (brands.includes("Microsoft Edge")) return "edge";
+  if (navigator.brave || brands.includes("Brave")) return "brave";
+  if (brands.includes("Google Chrome")) return "chrome";
+  return "chromium";
+}
+
+/**
+ * Tell mid the extension is installed in this browser, so the app can stop asking the user to
+ * set it up. A ping never starts mid; if mid is not running this quietly does nothing.
+ */
+function announce() {
+  chrome.runtime.sendNativeMessage(HOST, { type: "ping", browser: browserId() }, () => void chrome.runtime.lastError);
+}
+chrome.runtime.onStartup.addListener(announce);
+
 // Context menus: right-click a link / media / page → send to mid.
 chrome.runtime.onInstalled.addListener(() => {
+  announce();
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: "mid-download-media",

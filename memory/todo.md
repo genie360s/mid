@@ -63,6 +63,20 @@ Roadmap and status for **mid**. `[x]` done & verified, `[~]` in progress, `[ ]` 
 - [x] `scripts/` (install.sh, install.ps1, bench.sh), CI + release workflows, reel, AGENTS.md
 - [x] 30+ review defects fixed with regression tests (see handover 2026-12-17 20:10)
 
+## Windows setup (2026-12-19), branch windows-setup
+- [x] One installer sets up everything: NSIS bundles `mid.exe` + `extension/`, hooks run
+      `mid path install` + `mid browser install` (and the reverse on uninstall)
+- [x] "Connect your browser" card: opens the browser's extensions page (copies the address,
+      Edge ignores it on the command line), shows the extension folder, turns green on check-in
+- [x] Extension pings mid with its browser on install/startup; mid remembers per browser
+- [x] Bridge starts mid when a download arrives and mid is closed; no console flashes
+- [x] End-to-end on a real machine: install over 0.1.1, PATH, real Brave/Edge reach mid, capture
+      with the app closed starts it, reinstall keeps it connected, uninstall cleans keys/PATH
+- [ ] Card: one-click copy of `edge://extensions`; "Check setup" verdict per browser
+- [ ] Why a check-in from loading the extension into the user's own Edge was not recorded
+- [ ] `register_if_missing` on Windows checks only the manifest file, not the registry keys
+- [ ] Register only browsers that are installed; offer yt-dlp/ffmpeg via winget
+
 ## Follow-ups
 - [ ] Decide: build the schedule firing loop, or delete the unused schedule model in `queue.rs`
 - [ ] Decide: expose proxy/auth (`config.rs`) in Options and the CLI, or delete it

@@ -5,6 +5,49 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
 
 ---
 
+## 2026-12-19 14:50:00 EAT — Windows: the installer sets everything up
+
+First run on Windows. The 0.1.1 installer shipped no CLI and no extension folder, so the README's
+"Load unpacked, select extension/" had nothing to select. Branch `windows-setup`, plan
+`docs/superpowers/plans/2026-12-19-windows-setup.md`, spec next to it in `specs/`.
+
+- **Installer** (`src-tauri/tauri.windows.conf.json`, `windows/hooks.nsh`): NSIS only; bundles
+  `bin/mid.exe` and `extension/`; post-install runs `mid path install` and `mid browser install`,
+  pre-uninstall the reverse. Built: `mid_0.1.2_x64-setup.exe`, 6 MB.
+- **`mid path install|uninstall`** (`mid-cli/src/setup.rs`): edits HKCU `Environment\Path` and keeps
+  its registry type (REG_SZ vs REG_EXPAND_SZ: rewriting the type broke nothing visible but changed
+  how `%VAR%` entries expand), then broadcasts WM_SETTINGCHANGE.
+- **Connect your browser card** (`ui/src/main.js`, `index.html`): buttons per installed browser
+  (App Paths), "Show extension folder" (Explorer /select), polls `browser_setup` every 2 s and turns
+  green when the extension's ping arrives. Edge ignores `edge://extensions` on its command line,
+  so the app copies the address (clip.exe; the WebView clipboard API pops a permission prompt).
+- **Extension** pings `{type:"ping", browser}` on install and browser start; `host.rs` stores
+  checked-in browsers in the store (`extensions`).
+- **Bridge** starts mid (the app if installed, else `daemon --detach`) for a Capture when nothing
+  is listening; Ping never launches. `CREATE_NO_WINDOW` on every helper spawn (no console flash).
+- **Dev on Windows:** Vite must not watch `src-tauri` (EBUSY on the locked exe). A second dev app
+  next to an installed one needs `WEBVIEW2_USER_DATA_FOLDER` set, and `MID_DATA_DIR` for its state.
+  Running the dev app re-points the HKCU native-messaging keys at its data dir: restore after.
+- **Final review fixes:** (1) registry text is read/written as UTF-16 via advapi32
+  (`mid-core/src/registry.rs`); reg.exe's console code page had turned `José` into `Jos\uFFFD` in
+  the user PATH. (2) `Host::open` holds `mid/host.lock`, so two hosts started together (two
+  captures while mid was closed) cannot both serve one store. (3) CI and `tauri dev` build
+  `target/release/mid.exe` first: Tauri's build script refuses a missing bundled resource.
+  Deferred minors are in the plan ledger summary in the PR.
+- Verified end to end on Windows 11 (2026-12-19, real install over 0.1.1): silent install puts
+  0.1.2 + `bin\mid.exe` + `extension\` in place, appends `mid\bin` to PATH keeping REG_SZ (a
+  terminal started by Explorer runs `mid 0.1.2`), registers all four browsers. Headless real Brave
+  158 and Edge 159 loading the INSTALLED extension (throwaway profile, real registry) get `pong`;
+  with the app closed, Brave's `sendToMid` started mid-app, the file arrived byte-exact, and the
+  app outlived the killed browser (breakaway works). Silent uninstall removes keys, manifest,
+  PATH entry (PATH byte-identical to before) and keeps the store; reinstall keeps connections.
+- Open: loading the extension into the user's own Edge did not record a check-in (the same Edge
+  build reaches mid fine headless); not reproduced. Edge always refuses `edge://extensions` from
+  outside (4 ways tried), so the card's copy-and-paste is the floor.
+- Next (user asked): one-click copy of the address in the card; a "Check setup" verdict per
+  browser (not loaded / turned off / loaded but not reaching mid / connected) read from each
+  browser's Preferences.
+
 ## 2026-12-18 02:10:00 EAT — 0.1.2: YouTube and other video pages
 
 User: research how download websites do it, fix it, and offer MP4 360/720/1080/4K, MP3, WAV, FLAC.

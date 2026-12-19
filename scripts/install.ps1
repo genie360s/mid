@@ -71,9 +71,7 @@ if (Test-Path $mid) {
 }
 Copy-Item -Force "target\release\mid.exe" $mid
 Step "installed $(& $mid --version) to $mid"
-if (($env:PATH -split ";") -notcontains $bin) {
-  Write-Warning "$bin is not on your PATH; add it under Settings > System > About > Advanced system settings > Environment Variables"
-}
+Run $mid path install   # adds $bin to the user PATH once; new terminals pick it up
 
 if (-not $NoBrowser) { Step "browser integration"; Run $mid browser install }
 if ($Service) { Step "background service"; Run $mid service install }

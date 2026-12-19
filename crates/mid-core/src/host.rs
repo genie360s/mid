@@ -8,7 +8,7 @@
 
 use crate::detect::sanitize_filename;
 use crate::download::{BrowserContext, DownloadOptions, Downloader};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::ipc::{self, IpcInfo};
 use crate::manager::{DownloadId, DownloadStatus, Manager, ManagerEvent};
 use crate::nmh::{CaptureRequest, HostMessage, HostReply};
@@ -16,6 +16,7 @@ use crate::queue::Queue;
 use crate::ratelimit::RateLimiter;
 use crate::site::{is_video_site, Quality, NOT_INSTALLED};
 use crate::store::{store_path, Settings, Store, STORE_VERSION};
+use std::collections::BTreeMap;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,12 +41,29 @@ pub fn data_dir(os_default: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The id recorded when an extension checked in from a browser it did not name.
+const GENERIC_BROWSER: &str = "browser";
+
+/// The id a ping's (untrusted) browser name is recorded under: one of the browsers mid knows,
+/// or the generic id, so nothing the sender chose is stored verbatim.
+pub fn browser_id(raw: &str) -> &'static str {
+    match raw {
+        "edge" => "edge",
+        "chrome" => "chrome",
+        "brave" => "brave",
+        "chromium" => "chromium",
+        _ => GENERIC_BROWSER,
+    }
+}
+
 /// A running host. Shared behind an [`Arc`]; all methods take `&self`.
 pub struct Host {
     pub manager: Manager,
     pub limiter: Arc<RateLimiter>,
     pub settings: Mutex<Settings>,
     pub queues: Mutex<Vec<Queue>>,
+    /// Browsers whose extension has checked in (see [`Host::extensions_seen`]).
+    extensions: Mutex<BTreeMap<String, u64>>,
     data_dir: PathBuf,
     /// Where downloads go when neither the request nor the settings name a directory.
     fallback_dir: PathBuf,
@@ -60,12 +78,61 @@ pub struct Host {
     ipc: Mutex<Option<IpcInfo>>,
     /// For the one request that has to wait on the network (a verified capture).
     runtime: tokio::runtime::Handle,
+    /// Held while this host serves `data_dir`, so no second host can open it (see `lock_data`).
+    lock: Mutex<Option<std::fs::File>>,
+}
+
+/// Take the exclusive lock on `<data-dir>/mid/host.lock` that marks a running host. The OS
+/// drops it when the process ends, so a crash never leaves the data locked. Two hosts started
+/// at once (two downloads captured while mid was closed) both pass `take_over`; this is what
+/// stops the second one from serving the same store and partial files.
+fn lock_data(data_dir: &Path) -> Result<std::fs::File> {
+    let path = data_dir.join("mid").join("host.lock");
+    std::fs::create_dir_all(path.parent().expect("has a parent"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    // ponytail: per-platform locks because File::try_lock needs Rust 1.89 and the MSRV is
+    // 1.75; switch to it when the MSRV moves.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        // No sharing: a second open of the file fails while this handle lives.
+        match options.share_mode(0).open(&path) {
+            Ok(file) => Ok(file),
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                Err(Error::AlreadyRunning)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        const LOCK_EX: i32 = 2;
+        const LOCK_NB: i32 = 4;
+        let file = options.open(&path)?;
+        // SAFETY: `file` owns a valid descriptor for the duration of the call.
+        if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+            return Ok(file);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::WouldBlock {
+            Err(Error::AlreadyRunning)
+        } else {
+            Err(e.into())
+        }
+    }
 }
 
 impl Host {
     /// Load persisted state from `data_dir` and start managing downloads. Must be called from
     /// within a Tokio runtime (workers and the persistence task are spawned on it).
     pub fn open(data_dir: &Path, fallback_dir: PathBuf, yields: bool) -> Result<Arc<Host>> {
+        let lock = lock_data(data_dir)?;
         let path = store_path(data_dir);
         let store = Store::load(&path).unwrap_or_else(|e| {
             // Keep the unreadable file for the user instead of overwriting it on the next save.
@@ -89,6 +156,7 @@ impl Host {
             limiter,
             settings: Mutex::new(settings),
             queues: Mutex::new(store.queues),
+            extensions: Mutex::new(store.extensions),
             data_dir: data_dir.to_path_buf(),
             fallback_dir,
             yields,
@@ -97,6 +165,7 @@ impl Host {
             stop: watch::channel(None).0,
             ipc: Mutex::new(None),
             runtime: tokio::runtime::Handle::current(),
+            lock: Mutex::new(Some(lock)),
         });
 
         // Persist whenever a download settles or disappears. Progress ticks are skipped: the
@@ -139,6 +208,7 @@ impl Host {
             downloads: self.manager.list(),
             queues: self.queues.lock().unwrap().clone(),
             settings: self.settings.lock().unwrap().clone(),
+            extensions: self.extensions.lock().unwrap().clone(),
             interrupted: Vec::new(),
         };
         if let Err(e) = store.save(&store_path(&self.data_dir)) {
@@ -276,6 +346,31 @@ impl Host {
         }
     }
 
+    /// Browsers whose mid extension has checked in, by id (`edge`, `chrome`, `brave`,
+    /// `chromium`, or `browser` when the browser is not known), sorted.
+    pub fn extensions_seen(&self) -> Vec<String> {
+        self.extensions.lock().unwrap().keys().cloned().collect()
+    }
+
+    fn checked_in(&self, id: &str) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let changed = {
+            let mut seen = self.extensions.lock().unwrap();
+            let changed = !seen.contains_key(id)
+                || (id != GENERIC_BROWSER && seen.contains_key(GENERIC_BROWSER));
+            if id != GENERIC_BROWSER {
+                seen.remove(GENERIC_BROWSER);
+            }
+            seen.insert(id.to_string(), now);
+            changed
+        };
+        if changed {
+            self.save();
+        }
+    }
+
     /// Answer one IPC request.
     pub fn handle(&self, msg: HostMessage) -> HostReply {
         let done = |ok: bool, yes: &str, no: String| {
@@ -287,9 +382,21 @@ impl Host {
             }
         };
         match msg {
-            HostMessage::Ping => HostReply::Pong,
+            HostMessage::Ping { browser } => {
+                if let Some(b) = browser {
+                    self.checked_in(browser_id(&b));
+                }
+                HostReply::Pong
+            }
             _ if self.frozen.load(Ordering::SeqCst) => HostReply::error("mid is shutting down"),
-            HostMessage::Capture(req) => self.capture(req),
+            HostMessage::Capture(req) => {
+                // Only the extension sends a user agent; one from before pings existed still
+                // proves an extension is installed somewhere.
+                if req.user_agent.is_some() && self.extensions.lock().unwrap().is_empty() {
+                    self.checked_in(GENERIC_BROWSER);
+                }
+                self.capture(req)
+            }
             HostMessage::List => HostReply::Downloads {
                 downloads: self.manager.list(),
             },
@@ -402,6 +509,7 @@ impl Host {
         // Keep answering pings until the workers have flushed: the next host must not start
         // on these files while this one is still writing them.
         self.manager.shutdown().await;
+        self.lock.lock().unwrap().take(); // the next host may open the data now
         self.closing.store(true, Ordering::SeqCst);
         if let Some(info) = self.ipc.lock().unwrap().take() {
             ipc::remove_info(&ipc::ipc_path(&self.data_dir), &info.token);

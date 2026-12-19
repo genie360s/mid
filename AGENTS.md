@@ -52,6 +52,9 @@ without it. CI runs the same script on Linux, macOS and Windows.
 
 - `src-tauri` is its own Cargo workspace: build, lint and format it with
   `--manifest-path src-tauri/Cargo.toml`.
+- On Windows the app bundles `target/release/mid.exe`, and Tauri's build script will not
+  compile `src-tauri` until that file exists: run `cargo build --release -p mid-cli` first
+  (`npm run tauri dev`/`build` and `install.ps1 -App` do it for you).
 - Tests must never touch the user's real mid state: set `MID_DATA_DIR` to a temp directory.
 - `.cargo/config.toml` sets `MID_OS_SCANNERS=0` for everything cargo launches, so `cargo test`
   and `cargo run` skip Defender/ClamAV/Gatekeeper. To try real scanners from source, run the

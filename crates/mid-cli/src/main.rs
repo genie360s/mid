@@ -124,6 +124,11 @@ enum Command {
         #[command(subcommand)]
         action: SetupAction,
     },
+    /// Put this `mid` on your PATH (or take it off). The Windows installer runs this.
+    Path {
+        #[command(subcommand)]
+        action: SetupAction,
+    },
     /// List downloads in the running mid app.
     List,
     /// Pause a download in the running mid app.
@@ -201,6 +206,12 @@ async fn main() -> Result<()> {
         Command::Browser {
             action: SetupAction::Uninstall,
         } => setup::uninstall_browser()?,
+        Command::Path {
+            action: SetupAction::Install,
+        } => setup::install_path()?,
+        Command::Path {
+            action: SetupAction::Uninstall,
+        } => setup::uninstall_path()?,
         Command::Video {
             action: SetupAction::Install,
         } => {

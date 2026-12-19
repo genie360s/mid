@@ -47,6 +47,8 @@ pub mod mime;
 pub mod nmh;
 pub mod queue;
 pub mod ratelimit;
+#[cfg(windows)]
+pub mod registry;
 pub mod resume;
 pub mod safety;
 pub mod segment;

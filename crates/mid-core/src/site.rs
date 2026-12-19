@@ -414,11 +414,15 @@ impl Drop for Running {
             .stderr(Stdio::null())
             .status();
         #[cfg(windows)]
-        let stop = std::process::Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let stop = {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(crate::browser::CREATE_NO_WINDOW) // no console flash
+                .status()
+        };
         if let Err(e) = stop {
             tracing::warn!(target: "mid_core::site", error = %e, "could not stop the video tool");
         }

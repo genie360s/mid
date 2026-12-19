@@ -20,13 +20,14 @@ const event = () => {
  * Load background.js into a fresh context. `host` decides how the native host answers:
  * a reply object, or `{ lastError: "..." }` for a host that could not be reached.
  */
-function loadWorker({ host = { type: "ok", message: "queued #1" }, settings = {}, browserDownloads = [], siteCookies = {} } = {}) {
+function loadWorker({ host = { type: "ok", message: "queued #1" }, settings = {}, browserDownloads = [], siteCookies = {}, nav = { userAgent: "TestBrowser/9" } } = {}) {
   const log = { native: [], menus: [], cancelled: [], erased: [], badge: [], title: [], tabBadge: {}, removed: [], context: [] };
   const session = {}; // chrome.storage.session
   const chrome = {
     runtime: {
       lastError: undefined,
       onInstalled: event(),
+      onStartup: event(),
       onMessage: event(),
       sendNativeMessage(name, message, callback) {
         // Copy into this realm: objects made inside the vm context have foreign prototypes.
@@ -72,7 +73,7 @@ function loadWorker({ host = { type: "ok", message: "queued #1" }, settings = {}
     webRequest: { onHeadersReceived: event() },
     tabs: { onRemoved: event() },
   };
-  const context = vm.createContext({ chrome, console: { warn() {}, log() {} }, setTimeout: () => 0, URL, navigator: { userAgent: "TestBrowser/9" } });
+  const context = vm.createContext({ chrome, console: { warn() {}, log() {} }, setTimeout: () => 0, URL, navigator: nav });
   vm.runInContext(read("extension/background.js"), context, { filename: "background.js" });
   /** Evaluate an expression inside the worker (its top-level functions are in scope). */
   const run = (code) => vm.runInContext(code, context);
@@ -357,4 +358,31 @@ test("options page loads and saves both switches", () => {
   boxes.smart.checked = true;
   boxes.smart.change();
   assert.deepEqual(stored, { smart: true }, "a change is stored");
+});
+
+test("installing or starting the browser tells mid which browser this is", () => {
+  const nav = { userAgent: "Mozilla/5.0 Edg/131", userAgentData: { brands: [{ brand: "Chromium" }, { brand: "Microsoft Edge" }] } };
+  const { chrome, log } = loadWorker({ nav });
+  chrome.runtime.onInstalled.fire({ reason: "install" });
+  chrome.runtime.onStartup.fire();
+  const pings = log.native.filter((n) => n.message.type === "ping");
+  assert.deepEqual(pings, [
+    { name: "ai.bsa.mid", message: { type: "ping", browser: "edge" } },
+    { name: "ai.bsa.mid", message: { type: "ping", browser: "edge" } },
+  ]);
+});
+
+test("each browser is named the way mid knows it", () => {
+  const id = (nav) => loadWorker({ nav }).run("browserId()");
+  const brands = (...names) => ({ userAgent: "x", userAgentData: { brands: names.map((brand) => ({ brand })) } });
+  assert.equal(id(brands("Chromium", "Google Chrome")), "chrome");
+  assert.equal(id(brands("Chromium", "Brave")), "brave");
+  assert.equal(id({ ...brands("Chromium"), brave: {} }), "brave");
+  assert.equal(id(brands("Chromium")), "chromium");
+  assert.equal(id({ userAgent: "x" }), "chromium");
+});
+
+test("a missing host is not an error", () => {
+  const { chrome } = loadWorker({ host: { lastError: "Specified native messaging host not found." } });
+  assert.doesNotThrow(() => chrome.runtime.onInstalled.fire({ reason: "install" }));
 });
