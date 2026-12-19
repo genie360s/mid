@@ -27,6 +27,7 @@ struct Browser {
     id: &'static str,
     name: &'static str,
     /// Executable name under Windows' "App Paths", used to find and start the browser.
+    #[cfg_attr(not(windows), allow(dead_code))] // read by the Windows browser lookup only
     exe: &'static str,
     /// The browser's own extensions page.
     page: &'static str,

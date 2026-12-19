@@ -245,15 +245,15 @@ try {
   assert.ok(readFileSync(join(out, "clip.mp4")).equals(clip), "clip.mp4 is byte-exact");
   console.log("ok  detection → video listed for its tab, on-page button shown, downloaded byte-exact");
 
-  // 9. With mid stopped, the extension reports it and the browser keeps its own download.
+  // 9. With mid stopped, handing it a download starts it (the native-messaging bridge launches
+  //    `mid daemon`) and the file arrives. If mid cannot be started, the bridge answers "mid is
+  //    not running" and the browser keeps its download (Rust: bridge_reply_when_host_never_comes_up).
   mid("shutdown");
   await until("the daemon to exit", () => !existsSync(join(data, "mid/ipc.json")));
-  const down = await inWorker(`sendToMid({ url: "${base}/files/later.bin" })`);
-  assert.deepEqual(down, { ok: false, error: "mid is not running" });
-  await send("Target.createTarget", { url: `${base}/files/fallback.bin` });
-  await until("the browser to finish the download itself", () => existsSync(join(browserDownloads, "fallback.bin")));
-  assert.ok(!existsSync(join(out, "fallback.bin")));
-  console.log("ok  mid stopped → clear error, browser download left alone");
+  assert.deepEqual(await inWorker(`sendToMid({ url: "${base}/files/later.bin" })`), { ok: true });
+  await until("the started mid to download later.bin", () => existsSync(join(out, "later.bin")));
+  assert.ok(readFileSync(join(out, "later.bin")).equals(payload), "later.bin is byte-exact");
+  console.log("ok  mid stopped → a capture starts it, and the file arrives byte-exact");
 
   console.log(`PASS  extension e2e (${product})`);
 } finally {
