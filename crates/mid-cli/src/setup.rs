@@ -82,6 +82,148 @@ pub fn uninstall_browser() -> Result<()> {
     Ok(())
 }
 
+// ---- PATH (Windows: the installer runs `mid path install`, the uninstaller `uninstall`) ----
+
+/// Whether a PATH entry names `dir` (case-insensitive, ignoring a trailing backslash).
+fn same_dir(entry: &str, dir: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_end_matches('\\').to_lowercase();
+    norm(entry) == norm(dir)
+}
+
+/// `path` with `dir` appended, or `None` when it is already there. Every other entry is kept
+/// byte for byte (including `%VARS%`).
+pub fn path_with(path: &str, dir: &str) -> Option<String> {
+    if path.split(';').any(|e| same_dir(e, dir)) {
+        return None;
+    }
+    let kept = path.trim_end_matches(';');
+    Some(if kept.is_empty() {
+        dir.to_string()
+    } else {
+        format!("{kept};{dir}")
+    })
+}
+
+/// `path` without `dir`, or `None` when it was not there.
+pub fn path_without(path: &str, dir: &str) -> Option<String> {
+    let entries: Vec<&str> = path.split(';').collect();
+    let kept: Vec<&str> = entries
+        .iter()
+        .copied()
+        .filter(|e| !same_dir(e, dir))
+        .collect();
+    (kept.len() != entries.len()).then(|| kept.join(";"))
+}
+
+/// The `(type, data)` of value `name` in `reg query <key> /v <name>` output.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_reg_value(output: &str, name: &str) -> Option<(String, String)> {
+    output.lines().find_map(|line| {
+        let rest = line.trim_start().strip_prefix(name)?;
+        let (kind, value) = rest.trim_start().split_once(char::is_whitespace)?;
+        kind.starts_with("REG_")
+            .then(|| (kind.to_string(), value.trim().to_string()))
+    })
+}
+
+/// The folder this `mid` lives in, which is what goes on PATH.
+fn exe_dir() -> Result<PathBuf> {
+    Ok(exe()?
+        .parent()
+        .context("the mid executable has no folder")?
+        .to_path_buf())
+}
+
+/// Put this `mid` on the user's PATH.
+pub fn install_path() -> Result<()> {
+    let dir = exe_dir()?;
+    edit_user_path(|p| path_with(p, &dir.to_string_lossy()))?;
+    println!(
+        "{} is on your PATH (open a new terminal to use it)",
+        dir.display()
+    );
+    Ok(())
+}
+
+/// Take this `mid` off the user's PATH.
+pub fn uninstall_path() -> Result<()> {
+    let dir = exe_dir()?;
+    edit_user_path(|p| path_without(p, &dir.to_string_lossy()))?;
+    println!("{} is no longer on your PATH", dir.display());
+    Ok(())
+}
+
+/// Rewrite the per-user PATH (`HKCU\Environment`, the raw value, unexpanded, written back with
+/// the registry type it had so `%VARS%` keep their meaning) with `change`, then tell running
+/// programs the environment changed.
+#[cfg(windows)]
+fn edit_user_path(change: impl FnOnce(&str) -> Option<String>) -> Result<()> {
+    const KEY: &str = r"HKCU\Environment";
+    let out = Command::new("reg")
+        .args(["query", KEY, "/v", "Path"])
+        .output()
+        .context("could not run reg")?;
+    // No user PATH yet is an empty one, created as the type Windows itself uses.
+    let (kind, current) = parse_reg_value(&String::from_utf8_lossy(&out.stdout), "Path")
+        .unwrap_or_else(|| ("REG_EXPAND_SZ".into(), String::new()));
+    let Some(new) = change(&current) else {
+        return Ok(()); // nothing to do
+    };
+    if new.is_empty() {
+        run("reg", &["delete", KEY, "/v", "Path", "/f"])?;
+    } else {
+        run(
+            "reg",
+            &["add", KEY, "/v", "Path", "/t", &kind, "/d", &new, "/f"],
+        )?;
+    }
+    broadcast_environment_change();
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn edit_user_path(change: impl FnOnce(&str) -> Option<String>) -> Result<()> {
+    let _ = change;
+    println!("add {} to PATH in your shell profile", exe_dir()?.display());
+    Ok(())
+}
+
+/// `WM_SETTINGCHANGE` "Environment": Explorer re-reads the user environment, so terminals
+/// opened after this see the new PATH without signing out.
+#[cfg(windows)]
+fn broadcast_environment_change() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendMessageTimeoutW(
+            hwnd: isize,
+            msg: u32,
+            wparam: usize,
+            lparam: *const u16,
+            flags: u32,
+            timeout_ms: u32,
+            result: *mut usize,
+        ) -> isize;
+    }
+    const HWND_BROADCAST: isize = 0xffff;
+    const WM_SETTINGCHANGE: u32 = 0x001A;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    let name: Vec<u16> = "Environment\0".encode_utf16().collect();
+    let mut result = 0usize;
+    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; `result` is a
+    // valid out pointer. The call only posts a notification.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            name.as_ptr(),
+            SMTO_ABORTIFHUNG,
+            5000,
+            &mut result,
+        );
+    }
+}
+
 // ---- background service (start `mid daemon` at login) ----
 
 fn xml_escape(s: &str) -> String {
@@ -256,6 +398,52 @@ mod tests {
         assert!(unit.contains("Restart=on-failure") && unit.contains("WantedBy=default.target"));
         assert!(
             systemd_unit(exe, Some(Path::new("/d"))).contains("Environment=\"MID_DATA_DIR=/d\"")
+        );
+    }
+
+    #[test]
+    fn path_with_appends_once() {
+        let mid = r"C:\mid\bin";
+        assert_eq!(
+            path_with(r"C:\a;%USERPROFILE%\b", mid).as_deref(),
+            Some(r"C:\a;%USERPROFILE%\b;C:\mid\bin")
+        );
+        assert_eq!(
+            path_with(r"C:\a;", mid).as_deref(),
+            Some(r"C:\a;C:\mid\bin")
+        );
+        assert_eq!(path_with("", mid).as_deref(), Some(mid));
+        assert_eq!(path_with(r"c:\MID\bin\;C:\a", mid), None, "already there");
+    }
+
+    #[test]
+    fn path_without_removes_only_mid() {
+        let mid = r"C:\mid\bin";
+        assert_eq!(
+            path_without(r"C:\a;C:\mid\bin\;%X%", mid).as_deref(),
+            Some(r"C:\a;%X%")
+        );
+        assert_eq!(path_without(r"C:\a;%X%", mid), None, "not there");
+    }
+
+    #[test]
+    fn reading_the_path_keeps_its_registry_type() {
+        let out =
+            "\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_SZ    C:\\a;%X%\\b\r\n\r\n";
+        assert_eq!(
+            parse_reg_value(out, "Path"),
+            Some(("REG_SZ".to_string(), r"C:\a;%X%\b".to_string()))
+        );
+        let expand = "    Path    REG_EXPAND_SZ    C:\\a\r\n";
+        assert_eq!(
+            parse_reg_value(expand, "Path")
+                .map(|(kind, _)| kind)
+                .as_deref(),
+            Some("REG_EXPAND_SZ")
+        );
+        assert_eq!(
+            parse_reg_value("    TEMP    REG_SZ    C:\\t\r\n", "Path"),
+            None
         );
     }
 }
