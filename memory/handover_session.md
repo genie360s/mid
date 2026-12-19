@@ -28,6 +28,12 @@ First run on Windows. The 0.1.1 installer shipped no CLI and no extension folder
 - **Dev on Windows:** Vite must not watch `src-tauri` (EBUSY on the locked exe). A second dev app
   next to an installed one needs `WEBVIEW2_USER_DATA_FOLDER` set, and `MID_DATA_DIR` for its state.
   Running the dev app re-points the HKCU native-messaging keys at its data dir: restore after.
+- **Final review fixes:** (1) registry text is read/written as UTF-16 via advapi32
+  (`mid-core/src/registry.rs`); reg.exe's console code page had turned `José` into `Jos\uFFFD` in
+  the user PATH. (2) `Host::open` holds `mid/host.lock`, so two hosts started together (two
+  captures while mid was closed) cannot both serve one store. (3) CI and `tauri dev` build
+  `target/release/mid.exe` first: Tauri's build script refuses a missing bundled resource.
+  Deferred minors are in the plan ledger summary in the PR.
 - Verified: card, green flip via a real bridge ping, folder and Edge buttons, PATH round trip,
   browser detection, installer contents. NOT verified: installing the built setup.exe end to end,
   a real extension load, bridge auto-start from inside Chrome's job object.
