@@ -284,6 +284,115 @@ pub fn extensions_page(id: &str) -> Option<&'static str> {
     BROWSERS.iter().find(|b| b.id == id).map(|b| b.page)
 }
 
+/// Where mid's extension stands in one browser, read from its profiles' own settings files.
+/// Ordered worst to best, so the best of several profiles is the `max`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExtensionState {
+    NotLoaded,
+    TurnedOff,
+    Loaded,
+}
+
+/// What the card tells the user about one browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// Not in any profile: steps 1 and 2 still to do.
+    NotLoaded,
+    /// Loaded but disabled (by hand, or because Developer mode was turned off).
+    TurnedOff,
+    /// Loaded and on, but it has not checked in: reloading it on the extensions page retries.
+    NotReaching,
+    Connected,
+}
+
+/// mid's extension in one profile's `Preferences` / `Secure Preferences` JSON: `None` when it
+/// is not there (or the file is not readable JSON).
+pub fn extension_in_prefs(json: &str) -> Option<ExtensionState> {
+    let prefs: serde_json::Value = serde_json::from_str(json).ok()?;
+    let me = prefs
+        .get("extensions")?
+        .get("settings")?
+        .get(EXTENSION_ID)?;
+    // `disable_reasons` is a list in current Chromium, a bitmask in older builds; older
+    // builds also mark a disabled extension with `state: 0`.
+    let disabled = match me.get("disable_reasons") {
+        Some(serde_json::Value::Array(reasons)) => !reasons.is_empty(),
+        Some(serde_json::Value::Number(mask)) => mask.as_u64() != Some(0),
+        _ => false,
+    } || me.get("state").and_then(|v| v.as_u64()) == Some(0);
+    Some(if disabled {
+        ExtensionState::TurnedOff
+    } else {
+        ExtensionState::Loaded
+    })
+}
+
+/// The best state of mid's extension across the profiles (`Default`, `Profile N`) of a
+/// browser's user-data folder. Read-only; a missing or unreadable folder is "not loaded".
+// ponytail: re-reads every profile's settings (a few MB) on each call; fine for a 2 s poll
+// while the card is open, cache by file mtime if it is ever polled more.
+pub fn extension_state(user_data: &Path) -> ExtensionState {
+    let Ok(entries) = std::fs::read_dir(user_data) else {
+        return ExtensionState::NotLoaded;
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name == "Default" || name.starts_with("Profile ")
+        })
+        .flat_map(|e| ["Secure Preferences", "Preferences"].map(|f| e.path().join(f)))
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .filter_map(|json| extension_in_prefs(&json))
+        .max()
+        .unwrap_or(ExtensionState::NotLoaded)
+}
+
+/// The profile files say whether the extension is there and on; only a check-in proves it
+/// reaches mid. A check-in from an extension since removed counts for nothing.
+pub fn verdict(state: ExtensionState, checked_in: bool) -> Verdict {
+    match (state, checked_in) {
+        (ExtensionState::NotLoaded, _) => Verdict::NotLoaded,
+        (ExtensionState::TurnedOff, _) => Verdict::TurnedOff,
+        (ExtensionState::Loaded, false) => Verdict::NotReaching,
+        (ExtensionState::Loaded, true) => Verdict::Connected,
+    }
+}
+
+/// One installed browser's line in the card's setup check.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BrowserCheck {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub page: &'static str,
+    pub verdict: Verdict,
+}
+
+/// The setup check for every installed browser. `seen` lists the browsers whose extension has
+/// checked in (`Host::extensions_seen`). Windows only, like the card: empty elsewhere.
+pub fn check_setup(seen: &[String]) -> Vec<BrowserCheck> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    installed_browsers()
+        .into_iter()
+        .filter_map(|found| BROWSERS.iter().find(|b| b.id == found.id))
+        .map(|b| {
+            // `Software\Google\Chrome` -> `%LOCALAPPDATA%\Google\Chrome\User Data`
+            let folder = b.windows.trim_start_matches(r"Software\");
+            let state = extension_state(&local.join(folder).join("User Data"));
+            BrowserCheck {
+                id: b.id,
+                name: b.name,
+                page: b.page,
+                verdict: verdict(state, seen.iter().any(|id| id == b.id)),
+            }
+        })
+        .collect()
+}
+
 /// Bring the installed browser `id` forward, asking it for its extensions page, and return that
 /// page's address. Browsers may refuse an internal page asked for from outside (Edge opens a
 /// new tab instead), so callers also offer the address to paste.
@@ -513,6 +622,86 @@ mod tests {
             assert!(b.exe.ends_with(".exe"), "{}", b.exe);
             assert!(b.page.ends_with("://extensions"), "{}", b.page);
         }
+    }
+
+    fn prefs_with(settings: &str) -> String {
+        format!(r#"{{"extensions":{{"settings":{{{settings}}}}}}}"#)
+    }
+
+    #[test]
+    fn extension_state_in_one_prefs_file() {
+        let me = |body: &str| prefs_with(&format!(r#""{EXTENSION_ID}":{body}"#));
+        let read = |json: &str| extension_in_prefs(json);
+        assert_eq!(
+            read(&me(r#"{"disable_reasons":[]}"#)),
+            Some(ExtensionState::Loaded)
+        );
+        assert_eq!(read(&me(r#"{"location":4}"#)), Some(ExtensionState::Loaded));
+        assert_eq!(
+            read(&me(r#"{"disable_reasons":[1]}"#)),
+            Some(ExtensionState::TurnedOff)
+        );
+        assert_eq!(
+            read(&me(r#"{"disable_reasons":2}"#)),
+            Some(ExtensionState::TurnedOff),
+            "older bitmask"
+        );
+        assert_eq!(
+            read(&me(r#"{"disable_reasons":0}"#)),
+            Some(ExtensionState::Loaded)
+        );
+        assert_eq!(
+            read(&me(r#"{"state":0}"#)),
+            Some(ExtensionState::TurnedOff),
+            "older builds"
+        );
+        assert_eq!(read(&prefs_with(r#""someoneelse":{}"#)), None);
+        assert_eq!(read("{}"), None);
+        assert_eq!(read("not json"), None);
+    }
+
+    #[test]
+    fn the_best_profile_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(
+            extension_state(&root.join("missing")),
+            ExtensionState::NotLoaded
+        );
+        assert_eq!(extension_state(root), ExtensionState::NotLoaded);
+        let put = |profile: &str, file: &str, body: &str| {
+            std::fs::create_dir_all(root.join(profile)).unwrap();
+            let json = prefs_with(&format!(r#""{EXTENSION_ID}":{body}"#));
+            std::fs::write(root.join(profile).join(file), json).unwrap();
+        };
+        put("Crashpad", "Preferences", r#"{"disable_reasons":[]}"#);
+        assert_eq!(
+            extension_state(root),
+            ExtensionState::NotLoaded,
+            "not a profile"
+        );
+        put(
+            "Default",
+            "Secure Preferences",
+            r#"{"disable_reasons":[1]}"#,
+        );
+        assert_eq!(extension_state(root), ExtensionState::TurnedOff);
+        put("Profile 2", "Preferences", r#"{"disable_reasons":[]}"#);
+        assert_eq!(extension_state(root), ExtensionState::Loaded);
+    }
+
+    #[test]
+    fn verdict_combines_profile_state_and_check_in() {
+        use ExtensionState::*;
+        assert_eq!(verdict(NotLoaded, false), Verdict::NotLoaded);
+        assert_eq!(
+            verdict(NotLoaded, true),
+            Verdict::NotLoaded,
+            "removed after checking in"
+        );
+        assert_eq!(verdict(TurnedOff, true), Verdict::TurnedOff);
+        assert_eq!(verdict(Loaded, false), Verdict::NotReaching);
+        assert_eq!(verdict(Loaded, true), Verdict::Connected);
     }
 
     /// Uninstalling removes the manifest file the registry keys pointed at, not just the keys.
