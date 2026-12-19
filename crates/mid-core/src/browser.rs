@@ -234,16 +234,17 @@ pub struct InstalledBrowser {
     pub exe: PathBuf,
 }
 
-/// The value of `(Default)` in `reg query <key> /ve` output.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn parse_reg_default(output: &str) -> Option<PathBuf> {
-    output.lines().find_map(|line| {
-        let rest = line.trim_start().strip_prefix("(Default)")?.trim_start();
-        let (kind, value) = rest.split_once(char::is_whitespace)?;
-        kind.starts_with("REG_")
-            .then(|| PathBuf::from(value.trim()))
-            .filter(|p| !p.as_os_str().is_empty())
-    })
+/// The path in the default value of `root\subkey`, if there is one.
+#[cfg(windows)]
+fn default_path(root: crate::registry::Root, subkey: &str) -> Option<PathBuf> {
+    match crate::registry::read(root, subkey, None) {
+        Ok(Some((crate::registry::Kind::Sz, path))) if !path.is_empty() => {
+            Some(PathBuf::from(path))
+        }
+        // ponytail: a REG_EXPAND_SZ value (%VARS%) is not expanded, so that browser is
+        // skipped; expand it if a real install ever registers one.
+        _ => None,
+    }
 }
 
 /// Chromium-family browsers installed on this machine (Windows: their "App Paths" entries,
@@ -251,24 +252,24 @@ fn parse_reg_default(output: &str) -> Option<PathBuf> {
 pub fn installed_browsers() -> Vec<InstalledBrowser> {
     #[cfg(windows)]
     {
+        use crate::registry::Root;
         BROWSERS
             .iter()
             .filter_map(|b| {
-                ["HKCU", "HKLM"].iter().find_map(|root| {
-                    let key = format!(
-                        r"{root}\Software\Microsoft\Windows\CurrentVersion\App Paths\{}",
-                        b.exe
-                    );
-                    let out = reg_command(&["query", &key, "/ve"]).ok()?;
-                    // ponytail: a REG_EXPAND_SZ value with %VARS% is not expanded, so that
-                    // browser is skipped; expand it if a real install ever registers one.
-                    let exe = parse_reg_default(&String::from_utf8_lossy(&out.stdout))?;
-                    exe.is_file().then_some(InstalledBrowser {
-                        id: b.id,
-                        name: b.name,
-                        exe,
+                [Root::CurrentUser, Root::LocalMachine]
+                    .iter()
+                    .find_map(|root| {
+                        let key = format!(
+                            r"Software\Microsoft\Windows\CurrentVersion\App Paths\{}",
+                            b.exe
+                        );
+                        let exe = default_path(*root, &key)?;
+                        exe.is_file().then_some(InstalledBrowser {
+                            id: b.id,
+                            name: b.name,
+                            exe,
+                        })
                     })
-                })
             })
             .collect()
     }
@@ -491,21 +492,16 @@ mod tests {
         assert!(!manifest.exists());
     }
 
+    #[cfg(windows)]
     #[test]
-    fn reads_the_default_value_from_reg_query_output() {
-        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe\r\n    (Default)    REG_SZ    C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\n\r\n";
-        assert_eq!(
-            parse_reg_default(out),
-            Some(PathBuf::from(
-                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-            ))
-        );
-        let expand = "    (Default)    REG_EXPAND_SZ    %LOCALAPPDATA%\\x\\brave.exe\r\n";
-        assert_eq!(
-            parse_reg_default(expand),
-            Some(PathBuf::from(r"%LOCALAPPDATA%\x\brave.exe"))
-        );
-        assert_eq!(parse_reg_default("    Path    REG_SZ    C:\\x\r\n"), None);
+    fn a_browser_under_a_non_ascii_profile_is_found() {
+        use crate::registry::{delete_tree, write, Kind, Root};
+        let key = format!(r"Software\mid-test-{}-apppath", std::process::id());
+        let exe = r"C:\Users\José\AppData\Local\Chromium\chrome.exe";
+        write(Root::CurrentUser, &key, "", Kind::Sz, exe).unwrap();
+        let found = default_path(Root::CurrentUser, &key);
+        delete_tree(Root::CurrentUser, &key).unwrap();
+        assert_eq!(found, Some(PathBuf::from(exe)));
     }
 
     #[test]

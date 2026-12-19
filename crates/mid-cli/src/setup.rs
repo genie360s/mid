@@ -115,17 +115,6 @@ pub fn path_without(path: &str, dir: &str) -> Option<String> {
     (kept.len() != entries.len()).then(|| kept.join(";"))
 }
 
-/// The `(type, data)` of value `name` in `reg query <key> /v <name>` output.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn parse_reg_value(output: &str, name: &str) -> Option<(String, String)> {
-    output.lines().find_map(|line| {
-        let rest = line.trim_start().strip_prefix(name)?;
-        let (kind, value) = rest.trim_start().split_once(char::is_whitespace)?;
-        kind.starts_with("REG_")
-            .then(|| (kind.to_string(), value.trim().to_string()))
-    })
-}
-
 /// The folder this `mid` lives in, which is what goes on PATH.
 fn exe_dir() -> Result<PathBuf> {
     Ok(exe()?
@@ -158,27 +147,31 @@ pub fn uninstall_path() -> Result<()> {
 /// programs the environment changed.
 #[cfg(windows)]
 fn edit_user_path(change: impl FnOnce(&str) -> Option<String>) -> Result<()> {
-    const KEY: &str = r"HKCU\Environment";
-    let out = Command::new("reg")
-        .args(["query", KEY, "/v", "Path"])
-        .output()
-        .context("could not run reg")?;
+    if edit_path_value("Environment", change)? {
+        broadcast_environment_change();
+    }
+    Ok(())
+}
+
+/// Rewrite the `Path` value of `HKCU\<subkey>` with `change`; `true` when it changed. Read and
+/// written as UTF-16 with the type it had; any read error stops here, before anything is written.
+#[cfg(windows)]
+fn edit_path_value(subkey: &str, change: impl FnOnce(&str) -> Option<String>) -> Result<bool> {
+    use mid_core::registry::{self, Kind, Root};
     // No user PATH yet is an empty one, created as the type Windows itself uses.
-    let (kind, current) = parse_reg_value(&String::from_utf8_lossy(&out.stdout), "Path")
-        .unwrap_or_else(|| ("REG_EXPAND_SZ".into(), String::new()));
+    let (kind, current) = registry::read(Root::CurrentUser, subkey, Some("Path"))
+        .with_context(|| format!(r"could not read HKCU\{subkey}\Path"))?
+        .unwrap_or((Kind::ExpandSz, String::new()));
     let Some(new) = change(&current) else {
-        return Ok(()); // nothing to do
+        return Ok(false); // nothing to do
     };
     if new.is_empty() {
-        run("reg", &["delete", KEY, "/v", "Path", "/f"])?;
+        registry::delete_value(Root::CurrentUser, subkey, "Path")
     } else {
-        run(
-            "reg",
-            &["add", KEY, "/v", "Path", "/t", &kind, "/d", &new, "/f"],
-        )?;
+        registry::write(Root::CurrentUser, subkey, "Path", kind, &new)
     }
-    broadcast_environment_change();
-    Ok(())
+    .with_context(|| format!(r"could not write HKCU\{subkey}\Path"))?;
+    Ok(true)
 }
 
 #[cfg(not(windows))]
@@ -401,6 +394,46 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    struct TestKey(String);
+    #[cfg(windows)]
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            let _ = mid_core::registry::delete_tree(mid_core::registry::Root::CurrentUser, &self.0);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn editing_the_path_keeps_non_ascii_entries_and_the_type() {
+        use mid_core::registry::{read, write, Kind, Root};
+        let key = TestKey(format!(r"Software\mid-test-{}-path", std::process::id()));
+        let before = r"C:\Users\José\bin;%USERPROFILE%\tools";
+        write(Root::CurrentUser, &key.0, "Path", Kind::ExpandSz, before).unwrap();
+        assert!(edit_path_value(&key.0, |p| path_with(p, r"C:\mid\bin")).unwrap());
+        assert_eq!(
+            read(Root::CurrentUser, &key.0, Some("Path")).unwrap(),
+            Some((Kind::ExpandSz, format!(r"{before};C:\mid\bin")))
+        );
+        assert!(edit_path_value(&key.0, |p| path_without(p, r"C:\mid\bin")).unwrap());
+        assert_eq!(
+            read(Root::CurrentUser, &key.0, Some("Path")).unwrap(),
+            Some((Kind::ExpandSz, before.to_string()))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_missing_path_is_created_expandable() {
+        use mid_core::registry::{read, Kind, Root};
+        let key = TestKey(format!(r"Software\mid-test-{}-newpath", std::process::id()));
+        assert!(edit_path_value(&key.0, |p| path_with(p, r"C:\mid\bin")).unwrap());
+        assert_eq!(
+            read(Root::CurrentUser, &key.0, Some("Path")).unwrap(),
+            Some((Kind::ExpandSz, r"C:\mid\bin".to_string()))
+        );
+    }
+
     #[test]
     fn path_with_appends_once() {
         let mid = r"C:\mid\bin";
@@ -424,26 +457,5 @@ mod tests {
             Some(r"C:\a;%X%")
         );
         assert_eq!(path_without(r"C:\a;%X%", mid), None, "not there");
-    }
-
-    #[test]
-    fn reading_the_path_keeps_its_registry_type() {
-        let out =
-            "\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_SZ    C:\\a;%X%\\b\r\n\r\n";
-        assert_eq!(
-            parse_reg_value(out, "Path"),
-            Some(("REG_SZ".to_string(), r"C:\a;%X%\b".to_string()))
-        );
-        let expand = "    Path    REG_EXPAND_SZ    C:\\a\r\n";
-        assert_eq!(
-            parse_reg_value(expand, "Path")
-                .map(|(kind, _)| kind)
-                .as_deref(),
-            Some("REG_EXPAND_SZ")
-        );
-        assert_eq!(
-            parse_reg_value("    TEMP    REG_SZ    C:\\t\r\n", "Path"),
-            None
-        );
     }
 }
