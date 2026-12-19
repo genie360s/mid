@@ -98,6 +98,11 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      # The Windows bundle ships target/release/mid.exe, and Tauri's build script refuses to
+      # compile the app while a bundled file is missing.
+      - name: Build the CLI the Windows installer bundles
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked -p mid-cli
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
 
   scripts:
