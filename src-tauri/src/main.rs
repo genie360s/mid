@@ -14,7 +14,7 @@ use mid_core::queue::Queue;
 use mid_core::site::{is_video_site, Quality, NOT_INSTALLED};
 use mid_core::store::Settings;
 use serde::Serialize;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 type App<'a> = State<'a, Arc<Host>>;
 
@@ -221,6 +221,100 @@ fn categories() -> Vec<CategoryDto> {
         .collect()
 }
 
+// ---- browser extension setup (the "Connect your browser" card) ----
+
+#[derive(Serialize)]
+struct BrowserSetupDto {
+    /// Whether the app guides the setup on this OS (Windows for now).
+    supported: bool,
+    browsers: Vec<mid_core::browser::InstalledBrowser>,
+    /// Browsers whose extension has checked in (`browser` when it did not say which).
+    connected: Vec<String>,
+    /// The unpacked extension to drag onto the browser's extensions page ("" if missing).
+    extension_dir: String,
+}
+
+/// The installer puts `extension/` next to the app; running from source, use the repo's.
+fn extension_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let bundled = app.path().resource_dir().ok().map(|d| d.join("extension"));
+    let source = cfg!(debug_assertions)
+        .then(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../extension")));
+    [bundled, source]
+        .into_iter()
+        .flatten()
+        .find(|d| d.join("manifest.json").is_file())
+        .map(|d| d.canonicalize().unwrap_or(d))
+}
+
+#[tauri::command]
+fn browser_setup(app: tauri::AppHandle, host: App<'_>) -> BrowserSetupDto {
+    BrowserSetupDto {
+        supported: cfg!(windows),
+        browsers: mid_core::browser::installed_browsers(),
+        connected: host.extensions_seen(),
+        extension_dir: extension_dir(&app)
+            .map(|d| {
+                d.display()
+                    .to_string()
+                    .trim_start_matches(r"\\?\")
+                    .to_string()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+#[tauri::command]
+fn open_extensions_page(id: String) -> Result<String, String> {
+    let page = mid_core::browser::open_extensions_page(&id).map_err(|e| e.to_string())?;
+    copy_to_clipboard(page);
+    Ok(page.to_string())
+}
+
+/// Put `text` on the clipboard for the user to paste. Done here, not in the page: the WebView
+/// asks the user for clipboard permission, which would be a confusing prompt mid-setup.
+fn copy_to_clipboard(text: &str) {
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        use std::os::windows::process::CommandExt;
+        let child = std::process::Command::new("clip")
+            .stdin(std::process::Stdio::piped())
+            .creation_flags(mid_core::browser::CREATE_NO_WINDOW)
+            .spawn();
+        if let Ok(mut child) = child {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = text;
+}
+
+/// Open Explorer with the extension folder selected, ready to drag.
+#[tauri::command]
+fn show_extension_folder(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = extension_dir(&app).ok_or("the extension folder is missing; reinstall mid")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let dir = dir.display().to_string();
+        let dir = dir.trim_start_matches(r"\\?\");
+        // Explorer wants `/select,"path"` as one raw argument (paths cannot contain quotes).
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{dir}\""))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("not supported on this system yet".into())
+    }
+}
+
 // ---- tools ----
 
 /// Grab a media stream (HLS/DASH) into the download folder; returns the saved path. Runs
@@ -333,6 +427,9 @@ fn main() {
             remove_queue,
             grab,
             categories,
+            browser_setup,
+            open_extensions_page,
+            show_extension_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building mid");

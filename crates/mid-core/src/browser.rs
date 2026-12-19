@@ -276,21 +276,26 @@ pub fn installed_browsers() -> Vec<InstalledBrowser> {
     Vec::new()
 }
 
-/// Open the extensions page of the installed browser `id`, where the user loads mid's
-/// extension.
-pub fn open_extensions_page(id: &str) -> Result<()> {
-    let browser = BROWSERS
-        .iter()
-        .find(|b| b.id == id)
+/// The extensions page of browser `id` (`edge://extensions`, ...), where mid's extension is
+/// loaded.
+pub fn extensions_page(id: &str) -> Option<&'static str> {
+    BROWSERS.iter().find(|b| b.id == id).map(|b| b.page)
+}
+
+/// Bring the installed browser `id` forward, asking it for its extensions page, and return that
+/// page's address. Browsers may refuse an internal page asked for from outside (Edge opens a
+/// new tab instead), so callers also offer the address to paste.
+pub fn open_extensions_page(id: &str) -> Result<&'static str> {
+    let page = extensions_page(id)
         .ok_or_else(|| crate::error::Error::other(format!("unknown browser {id}")))?;
     let installed = installed_browsers()
         .into_iter()
         .find(|b| b.id == id)
-        .ok_or_else(|| crate::error::Error::other(format!("{} is not installed", browser.name)))?;
+        .ok_or_else(|| crate::error::Error::other(format!("{id} is not installed")))?;
     std::process::Command::new(installed.exe)
-        .arg(browser.page)
+        .arg(page)
         .spawn()?;
-    Ok(())
+    Ok(page)
 }
 
 /// Be the native-messaging host: read framed messages from the browser on stdin, forward each
@@ -594,5 +599,13 @@ mod tests {
             reply,
             HostReply::error("not available to browser extensions")
         );
+    }
+
+    #[test]
+    fn each_browser_names_its_extensions_page() {
+        assert_eq!(extensions_page("edge"), Some("edge://extensions"));
+        assert_eq!(extensions_page("brave"), Some("brave://extensions"));
+        assert_eq!(extensions_page("chrome"), Some("chrome://extensions"));
+        assert_eq!(extensions_page("netscape"), None);
     }
 }
