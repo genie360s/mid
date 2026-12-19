@@ -352,6 +352,11 @@ impl Host {
         self.extensions.lock().unwrap().keys().cloned().collect()
     }
 
+    /// Each browser whose extension checked in, with when it last did (Unix seconds).
+    pub fn extension_check_ins(&self) -> BTreeMap<String, u64> {
+        self.extensions.lock().unwrap().clone()
+    }
+
     fn checked_in(&self, id: &str) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
