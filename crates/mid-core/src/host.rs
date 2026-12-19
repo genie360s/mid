@@ -8,7 +8,7 @@
 
 use crate::detect::sanitize_filename;
 use crate::download::{BrowserContext, DownloadOptions, Downloader};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::ipc::{self, IpcInfo};
 use crate::manager::{DownloadId, DownloadStatus, Manager, ManagerEvent};
 use crate::nmh::{CaptureRequest, HostMessage, HostReply};
@@ -78,12 +78,61 @@ pub struct Host {
     ipc: Mutex<Option<IpcInfo>>,
     /// For the one request that has to wait on the network (a verified capture).
     runtime: tokio::runtime::Handle,
+    /// Held while this host serves `data_dir`, so no second host can open it (see `lock_data`).
+    lock: Mutex<Option<std::fs::File>>,
+}
+
+/// Take the exclusive lock on `<data-dir>/mid/host.lock` that marks a running host. The OS
+/// drops it when the process ends, so a crash never leaves the data locked. Two hosts started
+/// at once (two downloads captured while mid was closed) both pass `take_over`; this is what
+/// stops the second one from serving the same store and partial files.
+fn lock_data(data_dir: &Path) -> Result<std::fs::File> {
+    let path = data_dir.join("mid").join("host.lock");
+    std::fs::create_dir_all(path.parent().expect("has a parent"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    // ponytail: per-platform locks because File::try_lock needs Rust 1.89 and the MSRV is
+    // 1.75; switch to it when the MSRV moves.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        // No sharing: a second open of the file fails while this handle lives.
+        match options.share_mode(0).open(&path) {
+            Ok(file) => Ok(file),
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                Err(Error::AlreadyRunning)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        const LOCK_EX: i32 = 2;
+        const LOCK_NB: i32 = 4;
+        let file = options.open(&path)?;
+        // SAFETY: `file` owns a valid descriptor for the duration of the call.
+        if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+            return Ok(file);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::WouldBlock {
+            Err(Error::AlreadyRunning)
+        } else {
+            Err(e.into())
+        }
+    }
 }
 
 impl Host {
     /// Load persisted state from `data_dir` and start managing downloads. Must be called from
     /// within a Tokio runtime (workers and the persistence task are spawned on it).
     pub fn open(data_dir: &Path, fallback_dir: PathBuf, yields: bool) -> Result<Arc<Host>> {
+        let lock = lock_data(data_dir)?;
         let path = store_path(data_dir);
         let store = Store::load(&path).unwrap_or_else(|e| {
             // Keep the unreadable file for the user instead of overwriting it on the next save.
@@ -116,6 +165,7 @@ impl Host {
             stop: watch::channel(None).0,
             ipc: Mutex::new(None),
             runtime: tokio::runtime::Handle::current(),
+            lock: Mutex::new(Some(lock)),
         });
 
         // Persist whenever a download settles or disappears. Progress ticks are skipped: the
@@ -459,6 +509,7 @@ impl Host {
         // Keep answering pings until the workers have flushed: the next host must not start
         // on these files while this one is still writing them.
         self.manager.shutdown().await;
+        self.lock.lock().unwrap().take(); // the next host may open the data now
         self.closing.store(true, Ordering::SeqCst);
         if let Some(info) = self.ipc.lock().unwrap().take() {
             ipc::remove_info(&ipc::ipc_path(&self.data_dir), &info.token);

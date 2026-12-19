@@ -352,7 +352,7 @@ fn main() {
         eprintln!("mid is already running");
         return;
     }
-    let host = tauri::async_runtime::block_on(async {
+    let opened = tauri::async_runtime::block_on(async {
         let downloads = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
         let host = Host::open(&data_dir, downloads, false)?;
         if let Err(e) = host.serve_ipc() {
@@ -366,12 +366,23 @@ fn main() {
                     tracing::info!(target: "mid_app", ?browsers, "registered as the browsers' native-messaging host")
                 }
                 Ok(_) => {}
-                Err(e) => tracing::warn!(target: "mid_app", error = %e, "browser registration failed"),
+                Err(e) => {
+                    tracing::warn!(target: "mid_app", error = %e, "browser registration failed")
+                }
             }
         }
         mid_core::Result::Ok(host)
-    })
-    .expect("failed to initialize the download engine");
+    });
+    let host = match opened {
+        Ok(host) => host,
+        // Started at the same moment as another copy (two downloads captured while mid was
+        // closed): that copy serves, and this one's browser bridge reaches it.
+        Err(mid_core::Error::AlreadyRunning) => {
+            eprintln!("mid is already running");
+            return;
+        }
+        Err(e) => panic!("failed to initialize the download engine: {e}"),
+    };
 
     let app = tauri::Builder::default()
         .manage(host.clone())

@@ -216,6 +216,7 @@ async fn only_a_daemon_yields_to_the_desktop_app() {
         app.handle(HostMessage::Yield),
         HostReply::Error { .. }
     ));
+    app.close().await; // one host per data directory
 
     let daemon = Host::open(data.path(), out.path().to_path_buf(), true).unwrap();
     assert_eq!(daemon.handle(HostMessage::Yield), HostReply::ok("yielding"));
@@ -605,4 +606,18 @@ async fn the_generic_entry_gives_way_to_a_named_browser() {
     host.handle(browser_capture());
     host.handle(ping(Some("brave")));
     assert_eq!(host.extensions_seen(), ["brave"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_host_on_the_same_data_is_refused_until_the_first_closes() {
+    // Two downloads captured while mid is closed each start mid: only one may serve.
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = Host::open(data.path(), out.path().to_path_buf(), false).unwrap();
+    let second = Host::open(data.path(), out.path().to_path_buf(), false);
+    assert!(
+        matches!(second, Err(mid_core::Error::AlreadyRunning)),
+        "a second host opened on live data"
+    );
+    first.close().await;
+    Host::open(data.path(), out.path().to_path_buf(), false).expect("free once the first closed");
 }

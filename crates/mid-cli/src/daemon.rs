@@ -131,7 +131,17 @@ pub async fn run() -> Result<()> {
             }
         }
 
-        let host = Host::open(&data, downloads.clone(), true)?;
+        let host = match Host::open(&data, downloads.clone(), true) {
+            Ok(host) => host,
+            // Another host won a start-up race and is about to serve: stand by again.
+            Err(mid_core::Error::AlreadyRunning) => {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => continue,
+                    _ = asked_to_stop() => return Ok(()),
+                }
+            }
+            Err(e) => return Err(e.into()),
+        };
         host.serve_ipc()?;
         tracing::info!(target: "mid", data = %data.display(), "daemon serving");
         let stop = tokio::select! {

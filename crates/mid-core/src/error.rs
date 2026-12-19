@@ -50,6 +50,10 @@ pub enum Error {
     #[error("{0}")]
     WebPage(String),
 
+    /// Another mid (the desktop app or the daemon) is already serving this data directory.
+    #[error("mid is already running")]
+    AlreadyRunning,
+
     #[error("{0}")]
     Other(String),
 }
