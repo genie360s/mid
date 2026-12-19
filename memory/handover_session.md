@@ -5,6 +5,33 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
 
 ---
 
+## 2026-12-19 14:50:00 EAT — Windows: the installer sets everything up
+
+First run on Windows. The 0.1.1 installer shipped no CLI and no extension folder, so the README's
+"Load unpacked, select extension/" had nothing to select. Branch `windows-setup`, plan
+`docs/superpowers/plans/2026-12-19-windows-setup.md`, spec next to it in `specs/`.
+
+- **Installer** (`src-tauri/tauri.windows.conf.json`, `windows/hooks.nsh`): NSIS only; bundles
+  `bin/mid.exe` and `extension/`; post-install runs `mid path install` and `mid browser install`,
+  pre-uninstall the reverse. Built: `mid_0.1.2_x64-setup.exe`, 6 MB.
+- **`mid path install|uninstall`** (`mid-cli/src/setup.rs`): edits HKCU `Environment\Path` and keeps
+  its registry type (REG_SZ vs REG_EXPAND_SZ: rewriting the type broke nothing visible but changed
+  how `%VAR%` entries expand), then broadcasts WM_SETTINGCHANGE.
+- **Connect your browser card** (`ui/src/main.js`, `index.html`): buttons per installed browser
+  (App Paths), "Show extension folder" (Explorer /select), polls `browser_setup` every 2 s and turns
+  green when the extension's ping arrives. Edge ignores `edge://extensions` on its command line,
+  so the app copies the address (clip.exe; the WebView clipboard API pops a permission prompt).
+- **Extension** pings `{type:"ping", browser}` on install and browser start; `host.rs` stores
+  checked-in browsers in the store (`extensions`).
+- **Bridge** starts mid (the app if installed, else `daemon --detach`) for a Capture when nothing
+  is listening; Ping never launches. `CREATE_NO_WINDOW` on every helper spawn (no console flash).
+- **Dev on Windows:** Vite must not watch `src-tauri` (EBUSY on the locked exe). A second dev app
+  next to an installed one needs `WEBVIEW2_USER_DATA_FOLDER` set, and `MID_DATA_DIR` for its state.
+  Running the dev app re-points the HKCU native-messaging keys at its data dir: restore after.
+- Verified: card, green flip via a real bridge ping, folder and Edge buttons, PATH round trip,
+  browser detection, installer contents. NOT verified: installing the built setup.exe end to end,
+  a real extension load, bridge auto-start from inside Chrome's job object.
+
 ## 2026-12-18 02:10:00 EAT — 0.1.2: YouTube and other video pages
 
 User: research how download websites do it, fix it, and offer MP4 360/720/1080/4K, MP3, WAV, FLAC.

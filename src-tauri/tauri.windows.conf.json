@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "npm run build && cargo build --release --locked -p mid-cli"
+  },
+  "bundle": {
+    "targets": ["nsis"],
+    "resources": {
+      "../extension/": "extension/",
+      "../target/release/mid.exe": "bin/mid.exe"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      }
+    }
+  }
+}
