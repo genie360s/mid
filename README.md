@@ -146,8 +146,11 @@ in flight at a handover — or at a reboot — resume by themselves.
    it starts. Without the app, run `mid browser install` (the install script does this).
 2. Load the extension. **On Windows the app shows a Connect your browser card that does this
    with you**: a button opens your browser's extensions page (turn on **Developer mode**
-   there), another shows the extension folder, which you drag onto that page; the card turns
-   green when the extension checks in. Elsewhere: open `chrome://extensions` or
+   there; Edge opens a blank tab instead, so the address is copied for you to paste), another
+   shows the extension folder, which you drag onto that page. Under the steps, each browser
+   says where it stands: not loaded yet, turned off, loaded but not reaching mid (keep mid
+   open and click Reload on the extension), or connected. The card turns green when the
+   extension checks in. Elsewhere: open `chrome://extensions` or
    `edge://extensions`, enable **Developer mode**, choose **Load unpacked** and select the
    `extension/` folder. Browsers only install extensions on their own from their stores, so
    this one step is by hand.

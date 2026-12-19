@@ -270,6 +270,25 @@ fn open_extensions_page(id: String) -> Result<String, String> {
     Ok(page.to_string())
 }
 
+/// Copy browser `id`'s extensions address again, without opening the browser.
+#[tauri::command]
+fn copy_extensions_page(id: String) -> Result<String, String> {
+    let page =
+        mid_core::browser::extensions_page(&id).ok_or_else(|| format!("unknown browser {id}"))?;
+    copy_to_clipboard(page);
+    Ok(page.to_string())
+}
+
+/// Each installed browser's setup verdict. Reads the browsers' profile files, so it runs off
+/// the UI thread; the card polls it every 2 s while it is open.
+#[tauri::command]
+async fn check_setup(host: App<'_>) -> Result<Vec<mid_core::browser::BrowserCheck>, String> {
+    let seen = host.extensions_seen();
+    tauri::async_runtime::spawn_blocking(move || mid_core::browser::check_setup(&seen))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Put `text` on the clipboard for the user to paste. Done here, not in the page: the WebView
 /// asks the user for clipboard permission, which would be a confusing prompt mid-setup.
 fn copy_to_clipboard(text: &str) {
@@ -440,6 +459,8 @@ fn main() {
             categories,
             browser_setup,
             open_extensions_page,
+            copy_extensions_page,
+            check_setup,
             show_extension_folder,
         ])
         .build(tauri::generate_context!())

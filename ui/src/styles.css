@@ -107,4 +107,8 @@ body {
   .btn-ghost {
     @apply flex items-center gap-1.5 px-3 py-2 rounded-lg border border-mid-border bg-mid-elevated hover:border-mid-accent/60 text-sm text-mid-text transition;
   }
+  /* An address the user pastes into a browser: one click copies it again */
+  .chip {
+    @apply inline-flex items-center px-2 py-0.5 rounded-md border border-mid-border bg-mid-elevated font-mono text-xs text-mid-text hover:border-mid-accent/60 transition;
+  }
 }

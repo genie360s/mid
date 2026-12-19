@@ -347,6 +347,22 @@ function connectedLabel(s, ids) {
   return names.length ? `Connected to ${names.join(", ")}` : "Connected";
 }
 
+function pageChip(id, page) {
+  return `<button class="chip" title="Copy" data-copy-id="${esc(id)}" data-page="${esc(page)}">${esc(page)}</button>`;
+}
+
+/** One browser's line in the card's setup check: where it stands and what to do next. */
+function checkLine(c) {
+  const page = pageChip(c.id, c.page);
+  const says = {
+    not_loaded: `<span class="text-mid-faint">○ Not loaded yet: do steps 1 and 2</span>`,
+    turned_off: `<span class="text-mid-warn">● Turned off:</span> at ${page}, turn on Developer mode and switch mid on`,
+    not_reaching: `<span class="text-mid-warn">● Loaded, but not reaching mid:</span> keep mid open, then click Reload on mid at ${page}`,
+    connected: `<span class="text-mid-accent">✓ Connected</span>`,
+  }[c.verdict] || esc(c.verdict);
+  return `<div class="flex flex-wrap items-center gap-2"><span class="w-32 text-mid-text">${esc(c.name)}</span>${says}</div>`;
+}
+
 async function showSetupCard(force = false) {
   const s = inTauri ? await call("browser_setup") : null;
   if (!s?.supported) return;
@@ -360,34 +376,45 @@ async function showSetupCard(force = false) {
     <div class="flex items-center gap-2 text-sm font-medium">
       <i data-lucide="link" class="w-4 h-4 text-mid-accent"></i> Connect your browser
       <span class="flex-1"></span>
-      <span id="setup-state" class="text-xs font-normal text-mid-muted">○ waiting for the extension</span>
+      <span id="setup-state" class="text-xs font-normal text-mid-muted">${s.connected.length ? `<span class="text-mid-accent">✓ ${esc(connectedLabel(s, s.connected))}</span>` : "○ waiting for the extension"}</span>
       <button class="modal-x" data-setup-close aria-label="Hide"><i data-lucide="x" class="w-4 h-4"></i></button>
     </div>
     <ol class="mt-2 space-y-2 text-mid-muted">
       <li class="flex flex-wrap items-center gap-2"><span>1. Open your browser's extensions page and turn on Developer mode</span> ${buttons}</li>
-      <li id="setup-paste" class="hidden pl-4 text-mid-faint"></li>
+      <li id="setup-paste" class="hidden pl-4 text-mid-text"></li>
       <li class="flex flex-wrap items-center gap-2"><span>2. Drag the extension folder onto that page</span>
         <button class="btn-ghost" data-show-folder ${s.extension_dir ? "" : "disabled"}>Show extension folder</button></li>
-    </ol>`;
+    </ol>
+    <div id="setup-check" class="mt-3 pt-3 border-t border-mid-border space-y-1.5 text-mid-muted"></div>`;
   card.classList.remove("hidden");
   render();
   // Browsers may refuse their internal pages when asked from outside (Edge opens a new tab), so
-  // the address is also put on the clipboard to paste.
+  // the app also copies the address; every address shown is a chip that copies it again.
+  const names = Object.fromEntries(s.browsers.map((b) => [b.id, b.name]));
   $$("[data-browser]", card).forEach((b) => b.addEventListener("click", async () => {
     const page = await call("open_extensions_page", { id: b.dataset.browser });
     if (!page) return;
-    const hint = $("#setup-paste", card); // the app put the address on the clipboard
-    hint.innerHTML = `Copied <b class="text-mid-text select-text">${esc(page)}</b>: paste it into the address bar if the page did not open.`;
+    const hint = $("#setup-paste", card);
+    hint.innerHTML = `Copied ${pageChip(b.dataset.browser, page)}. If ${esc(names[b.dataset.browser])} opened a blank tab, click its address bar, press Ctrl+V, then Enter.`;
     hint.classList.remove("hidden");
   }));
+  card.onclick = async (e) => { // one handler for every chip, including ones the poll redraws
+    const chip = e.target.closest("[data-copy-id]");
+    if (!chip || !(await call("copy_extensions_page", { id: chip.dataset.copyId }))) return;
+    chip.textContent = "Copied ✓";
+    setTimeout(() => { chip.textContent = chip.dataset.page; }, 1500);
+  };
   $("[data-show-folder]", card).addEventListener("click", () => call("show_extension_folder"));
   const hide = () => { clearInterval(setupTimer); card.classList.add("hidden"); };
   $("[data-setup-close]", card).addEventListener("click", hide);
 
   clearInterval(setupTimer);
   // ponytail: polls every 2 s while the card is open; push an event instead if it ever matters.
+  const showCheck = (checks) => { $("#setup-check", card).innerHTML = (checks || []).map(checkLine).join(""); };
+  showCheck(await call("check_setup"));
   setupTimer = setInterval(async () => {
-    const now = await call("browser_setup");
+    const [now, checks] = await Promise.all([call("browser_setup"), call("check_setup")]);
+    showCheck(checks);
     const fresh = (now?.connected || []).filter((id) => !before.has(id));
     if (!fresh.length) return;
     clearInterval(setupTimer);
