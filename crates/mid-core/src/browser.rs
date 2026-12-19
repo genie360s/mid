@@ -263,7 +263,7 @@ pub fn installed_browsers() -> Vec<InstalledBrowser> {
                     // ponytail: a REG_EXPAND_SZ value with %VARS% is not expanded, so that
                     // browser is skipped; expand it if a real install ever registers one.
                     let exe = parse_reg_default(&String::from_utf8_lossy(&out.stdout))?;
-                    exe.is_file().then(|| InstalledBrowser {
+                    exe.is_file().then_some(InstalledBrowser {
                         id: b.id,
                         name: b.name,
                         exe,
