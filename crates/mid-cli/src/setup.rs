@@ -70,7 +70,7 @@ pub fn install_browser() -> Result<()> {
 
 /// Undo [`install_browser`].
 pub fn uninstall_browser() -> Result<()> {
-    let browsers = browser::unregister(&config_dir()?);
+    let browsers = browser::unregister(&config_dir()?, &crate::data_dir());
     println!(
         "unregistered from {}",
         if browsers.is_empty() {

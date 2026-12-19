@@ -23,7 +23,13 @@ pub const EXTENSION_ID: &str = "dfkmcdjbegohbdlnanbcppohdhhcmmpe";
 /// A Chromium-family browser and where it looks for native-messaging hosts: a directory under
 /// the per-user config root on macOS and Linux, a registry key on Windows.
 struct Browser {
+    /// Short id the extension reports in its ping (see `host::browser_id`).
+    id: &'static str,
     name: &'static str,
+    /// Executable name under Windows' "App Paths", used to find and start the browser.
+    exe: &'static str,
+    /// The browser's own extensions page.
+    page: &'static str,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mac: &'static str,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -34,10 +40,10 @@ struct Browser {
 
 #[rustfmt::skip]
 const BROWSERS: &[Browser] = &[
-    Browser { name: "Google Chrome", mac: "Google/Chrome", linux: "google-chrome", windows: r"Software\Google\Chrome" },
-    Browser { name: "Microsoft Edge", mac: "Microsoft Edge", linux: "microsoft-edge", windows: r"Software\Microsoft\Edge" },
-    Browser { name: "Chromium", mac: "Chromium", linux: "chromium", windows: r"Software\Chromium" },
-    Browser { name: "Brave", mac: "BraveSoftware/Brave-Browser", linux: "BraveSoftware/Brave-Browser", windows: r"Software\BraveSoftware\Brave-Browser" },
+    Browser { id: "chrome", name: "Google Chrome", exe: "chrome.exe", page: "chrome://extensions", mac: "Google/Chrome", linux: "google-chrome", windows: r"Software\Google\Chrome" },
+    Browser { id: "edge", name: "Microsoft Edge", exe: "msedge.exe", page: "edge://extensions", mac: "Microsoft Edge", linux: "microsoft-edge", windows: r"Software\Microsoft\Edge" },
+    Browser { id: "chromium", name: "Chromium", exe: "chromium.exe", page: "chrome://extensions", mac: "Chromium", linux: "chromium", windows: r"Software\Chromium" },
+    Browser { id: "brave", name: "Brave", exe: "brave.exe", page: "brave://extensions", mac: "BraveSoftware/Brave-Browser", linux: "BraveSoftware/Brave-Browser", windows: r"Software\BraveSoftware\Brave-Browser" },
 ];
 
 /// True when this process was launched by a browser as a native-messaging host: browsers pass
@@ -89,9 +95,22 @@ fn manifest_paths(config_dir: &Path) -> Vec<(&'static str, PathBuf)> {
         .collect()
 }
 
+/// Windows `CreateProcess` flag: run a console program without opening a console window.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+fn reg_command(args: &[&str]) -> std::io::Result<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("reg")
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW) // the desktop app runs this; no console flash
+        .output()
+}
+
 #[cfg(windows)]
 fn reg(args: &[&str]) -> Result<()> {
-    let out = std::process::Command::new("reg").args(args).output()?;
+    let out = reg_command(args)?;
     if out.status.success() {
         Ok(())
     } else {
@@ -175,8 +194,9 @@ pub fn register_if_missing(
     register(exe, config_dir, data_dir)
 }
 
-/// Undo [`register`]. Returns the browsers it was removed from.
-pub fn unregister(config_dir: &Path) -> Vec<&'static str> {
+/// Undo [`register`]. Returns the browsers it was removed from. `data_dir` is mid's data
+/// directory, where Windows keeps the manifest file the registry keys point at.
+pub fn unregister(config_dir: &Path, data_dir: &Path) -> Vec<&'static str> {
     let mut done = Vec::new();
     #[cfg(not(windows))]
     for (name, path) in manifest_paths(config_dir) {
@@ -184,6 +204,8 @@ pub fn unregister(config_dir: &Path) -> Vec<&'static str> {
             done.push(name);
         }
     }
+    #[cfg(not(windows))]
+    let _ = data_dir;
     #[cfg(windows)]
     {
         let _ = config_dir;
@@ -193,8 +215,82 @@ pub fn unregister(config_dir: &Path) -> Vec<&'static str> {
                 done.push(b.name);
             }
         }
+        remove_manifest_file(data_dir);
     }
     done
+}
+
+/// Delete the manifest file Windows' registry keys point at (kept in mid's data directory).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn remove_manifest_file(data_dir: &Path) {
+    let _ = std::fs::remove_file(data_dir.join("mid").join(format!("{HOST_NAME}.json")));
+}
+
+/// A browser found on this machine, for the app's "Connect your browser" card.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct InstalledBrowser {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub exe: PathBuf,
+}
+
+/// The value of `(Default)` in `reg query <key> /ve` output.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_reg_default(output: &str) -> Option<PathBuf> {
+    output.lines().find_map(|line| {
+        let rest = line.trim_start().strip_prefix("(Default)")?.trim_start();
+        let (kind, value) = rest.split_once(char::is_whitespace)?;
+        kind.starts_with("REG_")
+            .then(|| PathBuf::from(value.trim()))
+            .filter(|p| !p.as_os_str().is_empty())
+    })
+}
+
+/// Chromium-family browsers installed on this machine (Windows: their "App Paths" entries,
+/// per user first, then per machine). Empty on other systems, where the card is not shown.
+pub fn installed_browsers() -> Vec<InstalledBrowser> {
+    #[cfg(windows)]
+    {
+        BROWSERS
+            .iter()
+            .filter_map(|b| {
+                ["HKCU", "HKLM"].iter().find_map(|root| {
+                    let key = format!(
+                        r"{root}\Software\Microsoft\Windows\CurrentVersion\App Paths\{}",
+                        b.exe
+                    );
+                    let out = reg_command(&["query", &key, "/ve"]).ok()?;
+                    // ponytail: a REG_EXPAND_SZ value with %VARS% is not expanded, so that
+                    // browser is skipped; expand it if a real install ever registers one.
+                    let exe = parse_reg_default(&String::from_utf8_lossy(&out.stdout))?;
+                    exe.is_file().then(|| InstalledBrowser {
+                        id: b.id,
+                        name: b.name,
+                        exe,
+                    })
+                })
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// Open the extensions page of the installed browser `id`, where the user loads mid's
+/// extension.
+pub fn open_extensions_page(id: &str) -> Result<()> {
+    let browser = BROWSERS
+        .iter()
+        .find(|b| b.id == id)
+        .ok_or_else(|| crate::error::Error::other(format!("unknown browser {id}")))?;
+    let installed = installed_browsers()
+        .into_iter()
+        .find(|b| b.id == id)
+        .ok_or_else(|| crate::error::Error::other(format!("{} is not installed", browser.name)))?;
+    std::process::Command::new(installed.exe)
+        .arg(browser.page)
+        .spawn()?;
+    Ok(())
 }
 
 /// Be the native-messaging host: read framed messages from the browser on stdin, forward each
@@ -283,7 +379,46 @@ mod tests {
         );
         assert_eq!(path_in(&manifest), app.to_str().unwrap());
 
-        assert_eq!(unregister(&config), vec!["Google Chrome"]);
+        assert_eq!(unregister(&config, &data), vec!["Google Chrome"]);
+        assert!(!manifest.exists());
+    }
+
+    #[test]
+    fn reads_the_default_value_from_reg_query_output() {
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe\r\n    (Default)    REG_SZ    C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\r\n\r\n";
+        assert_eq!(
+            parse_reg_default(out),
+            Some(PathBuf::from(
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+            ))
+        );
+        let expand = "    (Default)    REG_EXPAND_SZ    %LOCALAPPDATA%\\x\\brave.exe\r\n";
+        assert_eq!(
+            parse_reg_default(expand),
+            Some(PathBuf::from(r"%LOCALAPPDATA%\x\brave.exe"))
+        );
+        assert_eq!(parse_reg_default("    Path    REG_SZ    C:\\x\r\n"), None);
+    }
+
+    #[test]
+    fn every_browser_has_an_id_an_exe_and_an_extensions_page() {
+        let ids: std::collections::BTreeSet<_> = BROWSERS.iter().map(|b| b.id).collect();
+        assert_eq!(ids.len(), BROWSERS.len(), "ids are unique");
+        for b in BROWSERS {
+            assert!(b.exe.ends_with(".exe"), "{}", b.exe);
+            assert!(b.page.ends_with("://extensions"), "{}", b.page);
+        }
+    }
+
+    /// Uninstalling removes the manifest file the registry keys pointed at, not just the keys.
+    /// (Calls the file step only: `unregister` itself would delete this machine's real keys.)
+    #[test]
+    fn unregister_removes_the_manifest_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("mid").join(format!("{HOST_NAME}.json"));
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(&manifest, "{}").unwrap();
+        remove_manifest_file(dir.path());
         assert!(!manifest.exists());
     }
 }
