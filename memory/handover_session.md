@@ -5,6 +5,28 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
 
 ---
 
+## 2026-12-20 14:10:00 EAT — YouTube: a 403 part-way through no longer fails the download
+
+Bug: a YouTube video stopped at 10 of 80 MB with `HTTP Error 403: Forbidden`. yt-dlp fetches
+DASH tracks in 10 MiB range requests and YouTube refuses one now and then, even on URLs signed
+seconds earlier. Intermittent (2 of 8 runs on the same video). Ruled out by experiment: URL
+expiry, replaying `info.json` itself, `available_at`. The YoutubeDL project's fallback
+(`player_client=web_embedded,web,android_vr`) 403'd too.
+
+- **Fix** (`site.rs` `Video::fetch`): on a 403, up to 2 retries with yt-dlp reading the page
+  afresh (`-- <url>` instead of `--load-info-json`); it resumes from the saved `.part`.
+- **Test** `regression_engine.rs` R8: a shell-script stand-in yt-dlp, Unix only (no WSL on the
+  desktop PC, so it first runs in CI). Verified on Windows end to end with the built CLI plus a Go
+  stand-in that cuts the first run at 5 MB with the 403 line: before the fix it failed with the
+  user's exact message; after it, 3/3 complete with yt-dlp 2026.12.12.
+- **Stale yt-dlp matters too:** mid had no managed copy and used winget's 2026.08.19, whose
+  client YouTube refused more and more (1/3 with the fix). Ran `mid video install` on this PC:
+  `%APPDATA%\mid\bin\yt-dlp.exe` is 2026.12.12 now. The installed app still lacks the code fix
+  until it is rebuilt. Not committed (owner did not ask).
+- Next: consider telling the user when the yt-dlp mid found is not mid's own and is >90 days old.
+
+---
+
 ## 2026-12-19 14:50:00 EAT — Windows: the installer sets everything up
 
 First run on Windows. The 0.1.1 installer shipped no CLI and no extension folder, so the README's
