@@ -1744,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "mid-app"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "dirs 5.0.1",
  "mid-core",
@@ -1757,7 +1757,7 @@ dependencies = [
 
 [[package]]
 name = "mid-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "futures-util",
  "getrandom 0.2.17",

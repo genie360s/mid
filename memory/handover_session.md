@@ -38,6 +38,9 @@ expiry, replaying `info.json` itself, `available_at`. The YoutubeDL project's fa
 - Verified: gate green; UI checked with agent-browser in all three palettes, choice survives reload,
   unknown value falls back to Macheo.
 - Next: the extension could follow the app's palette (send it over native messaging).
+- Released as **0.1.4** (PR #3, tag `v0.1.4`; `release.yml` drafts the release with every
+  platform's build). Open: a padded macOS-only icon master (the mark fills 896/1024; Apple's
+  grid is 824), not yet seen in a real Dock.
 
 ---
 
