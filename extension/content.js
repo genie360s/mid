@@ -15,11 +15,11 @@
   // the button and make mid download something the user never asked for.
   const root = host.attachShadow({ mode: "closed" });
   root.innerHTML = `<style>
-    .box{font:12px/1.3 ui-monospace,Menlo,monospace;color:#e7e9ec;background:#131519;border:1px solid #2dd4bf;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.5);min-width:150px;max-width:320px;overflow:hidden}
+    .box{font:12px/1.3 ui-monospace,Menlo,monospace;color:#e7e9ec;background:#131519;border:1px solid #ff7a45;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.5);min-width:150px;max-width:320px;overflow:hidden}
     button{all:unset;display:block;box-sizing:border-box;width:100%;padding:6px 10px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     button:hover{background:#1a1d23}
-    .main{color:#0b0c0e;background:linear-gradient(135deg,#5eead4,#2dd4bf);font-weight:600}
-    .main:hover{background:#5eead4}
+    .main{color:#0b0c0e;background:linear-gradient(135deg,#ffb547,#ff7a45);font-weight:600}
+    .main:hover{background:#ffb547}
     .note{padding:6px 10px;color:#868d99;white-space:normal}
   </style><div class="box"><button class="main">⬇ Download with mid</button><div class="list"></div></div>`;
   const main = root.querySelector(".main");

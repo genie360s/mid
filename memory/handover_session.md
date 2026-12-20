@@ -23,7 +23,21 @@ expiry, replaying `info.json` itself, `available_at`. The YoutubeDL project's fa
   client YouTube refused more and more (1/3 with the fix). Ran `mid video install` on this PC:
   `%APPDATA%\mid\bin\yt-dlp.exe` is 2026.12.12 now. The installed app still lacks the code fix
   until it is rebuilt. Not committed (owner did not ask).
-- Next: consider telling the user when the yt-dlp mid found is not mid's own and is >90 days old.
+- Done: when yt-dlp warns it is >90 days old, the error says so and points at `mid video install`.
+
+## 2026-12-20 15:30:00 EAT — Icon: Sankofa; accent: Macheo, switchable
+
+- **Icon** on every exe: `mid.exe` (build.rs + mid.rc, embed-resource), installer and uninstaller
+  (`installerIcon`/`uninstallerIcon`), extension (16/32/48/128), sidebar logo. Master
+  `src-tauri/app-icon.svg`. Two rounds on the canvas https://claude.ai/artifact/BAqTrSkghDtHAhZbPBdBo9:
+  arrows rejected ("ugly, use something African"); Sankofa chosen over Maasai collar, Zanzibar
+  door, kanga.
+- **Accent**: teal replaced (owner: it felt sad). Macheo default, Jacaranda and Waridi in Options ›
+  Colour; CSS variables, `localStorage` `mid.accent`. Palettes in `memory/design.md`. The extension is
+  fixed to Macheo.
+- Verified: gate green; UI checked with agent-browser in all three palettes, choice survives reload,
+  unknown value falls back to Macheo.
+- Next: the extension could follow the app's palette (send it over native messaging).
 
 ---
 

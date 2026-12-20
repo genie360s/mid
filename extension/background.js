@@ -49,7 +49,7 @@ async function sendToMid(payload) {
 
 /** Show the outcome on the toolbar button for a few seconds (no notification permission needed). */
 function flash(result) {
-  chrome.action.setBadgeBackgroundColor({ color: result.ok ? "#2dd4bf" : "#f87171" });
+  chrome.action.setBadgeBackgroundColor({ color: result.ok ? "#ffb547" : "#ef4444" });
   chrome.action.setBadgeText({ text: result.ok ? "ok" : "!" });
   chrome.action.setTitle({ title: result.ok ? "Sent to mid" : `mid: ${result.error}` });
   setTimeout(() => chrome.action.setBadgeText({ text: "" }), 4000);
@@ -154,7 +154,7 @@ function updateTab(tabId, change) {
     const state = await loadTab(tabId);
     change(state);
     await chrome.storage.session.set({ [tabKey(tabId)]: state });
-    chrome.action.setBadgeBackgroundColor({ tabId, color: "#2dd4bf" });
+    chrome.action.setBadgeBackgroundColor({ tabId, color: "#ffb547" });
     chrome.action.setBadgeText({ tabId, text: String(state.items.length + (state.videoPage ? 1 : 0) || "") });
   }).catch(() => {}); // the tab may already be gone
   return queue;

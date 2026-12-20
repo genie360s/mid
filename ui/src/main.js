@@ -24,6 +24,20 @@ if (inTauri) {
   ({ listen } = await import("@tauri-apps/api/event"));
 }
 
+// Accent palettes (ui/src/styles.css). A look, not an engine setting, so it lives in this
+// webview's storage; applied before anything renders.
+const ACCENTS = [
+  { key: "macheo", name: "Macheo", note: "sunrise", swatch: "linear-gradient(135deg,#ffb547,#ff7a45)" },
+  { key: "jacaranda", name: "Jacaranda", note: "violet bloom", swatch: "linear-gradient(135deg,#c8a8ff,#9d7bff)" },
+  { key: "waridi", name: "Waridi", note: "rose", swatch: "linear-gradient(135deg,#ff8fc7,#ff5fa2)" },
+];
+function applyAccent(key) {
+  const known = ACCENTS.some((a) => a.key === key) ? key : "macheo";
+  document.documentElement.dataset.accent = known;
+  return known;
+}
+applyAccent(localStorage.getItem("mid.accent"));
+
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const render = () => createIcons({ icons: ICONS });
@@ -446,6 +460,20 @@ function openOptions() {
     $("#o-retry", root).value = settings.retries;
     $("#o-dir", root).value = settings.download_dir || "";
     $("#o-screen", root).checked = settings.safety?.enabled ?? true;
+    // Colour applies the moment it is picked: it is a look, so Cancel does not undo it.
+    const accents = $("#o-accent", root);
+    const paintAccents = () => {
+      const current = document.documentElement.dataset.accent;
+      accents.innerHTML = ACCENTS.map((a) => `<button type="button" data-accent="${a.key}" aria-pressed="${a.key === current}"
+          class="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg border text-left text-xs ${a.key === current ? "border-mid-accent bg-mid-elevated" : "border-mid-border hover:border-mid-accent/60"}">
+          <span class="w-5 h-5 rounded-full shrink-0" style="background:${a.swatch}"></span>
+          <span><span class="block text-mid-text">${a.name}</span><span class="block text-mid-faint">${a.note}</span></span></button>`).join("");
+      $$("[data-accent]", accents).forEach((b) => b.addEventListener("click", () => {
+        localStorage.setItem("mid.accent", applyAccent(b.dataset.accent));
+        paintAccents();
+      }));
+    };
+    paintAccents();
     showVideoSupport(root);
     showExtensionStatus(root);
     $("#o-trusted", root).value = (settings.safety?.trusted_hosts || []).join(", ");
