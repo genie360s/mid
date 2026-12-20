@@ -12,7 +12,11 @@ The **mid** design system and UX standards — single source of truth for the de
 
 ## Brand
 - Name: **mid** (lowercase). Tone: fast, honest, technical, unfussy.
-- Icon: a teal download glyph on a dark rounded square (`src-tauri/app-icon.png`).
+- Icon: Sankofa, the Adinkra symbol of the Akan people (Ghana), "go back and fetch it", as mid
+  does when it resumes; gold `#f2b544` on deep earth `#1c1410`. Master `src-tauri/app-icon.svg`;
+  `npx tauri icon src-tauri/app-icon.svg` regenerates the app icons, and with
+  `-o extension/icons -p 16,32,48,128` the extension's. Chosen 2026-12-20 over arrow marks and
+  three other heritage marks (Maasai collar, Zanzibar door, kanga).
 
 ## Design tokens
 Defined in `tailwind.config.js` (`theme.extend`):
@@ -25,14 +29,28 @@ Defined in `tailwind.config.js` (`theme.extend`):
 | `mid.text` | `#e7e9ec` | primary text |
 | `mid.muted` | `#868d99` | secondary text |
 | `mid.faint` | `#5b616c` | tertiary / disabled |
-| `mid.accent` | `#5eead4` | emphasis, progress fill, active icon |
-| `mid.accent2` | `#2dd4bf` | gradient partner for primary button/progress |
+| `mid.accent` | `#ffb547` (Macheo) | emphasis, progress fill, active icon |
+| `mid.accent2` | `#ff7a45` (Macheo) | gradient partner for primary button/progress |
 | `mid.success` | `#4ade80` | completed |
-| `mid.warn` | `#fbbf24` | warnings |
-| `mid.danger` | `#f87171` | errors / failed |
+| `mid.warn` | `#fde047` (Macheo) | warnings |
+| `mid.danger` | `#ef4444` (Macheo) | errors / failed |
 
-Plus `shadow-premium` (inset top highlight + soft drop) and a faint radial teal glow on the
+Plus `shadow-premium` (inset top highlight + soft drop) and a faint radial accent glow on the
 body (top-left). Gradients use `from-accent to-accent2`.
+
+**Accent palettes (switchable, Options › Colour).** Accent, warn and danger are CSS variables
+(`ui/src/styles.css`, `ACCENTS` in `ui/src/main.js`), saved per webview in `localStorage`
+(`mid.accent`). Chosen 2026-12-20 to replace teal, which read calm and clinical; the brief was a
+colour of expectation, for when something you want is on its way.
+
+| Palette | accent → accent2 | warn | danger |
+|---|---|---|---|
+| **Macheo** (sunrise, default) | `#ffb547` → `#ff7a45` | `#fde047` | `#ef4444` |
+| Jacaranda (violet bloom) | `#c8a8ff` → `#9d7bff` | `#fbbf24` | `#f87171` |
+| Waridi (rose) | `#ff8fc7` → `#ff5fa2` | `#fbbf24` | `#ef4444` |
+
+Each palette moves warn/danger as needed so neither looks like the accent. The extension is
+fixed to Macheo (it cannot see the app's choice).
 
 - **Typography:** DM Mono (weights 400/500), self-hosted via `@fontsource/dm-mono`
   (offline-capable). Monospace throughout — it is the brand voice.

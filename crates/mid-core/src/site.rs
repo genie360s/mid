@@ -395,7 +395,15 @@ fn explain(stderr: &str) -> String {
         .find_map(|l| l.trim().strip_prefix("ERROR: "))
         .unwrap_or("the video tool failed");
     let short: String = error.chars().take(300).collect();
-    format!("{short} (if this keeps happening, update video support in Options or with `mid video install`)")
+    // yt-dlp warns about its own age; sites change often enough that an old copy is a likely
+    // cause, and the user may not know mid is using one installed by something else.
+    let hint = if stderr.contains("is older than 90 days") {
+        "the yt-dlp mid is using is more than 90 days old, and sites refuse old copies: \
+         update video support in Options or run `mid video install`"
+    } else {
+        "if this keeps happening, update video support in Options or with `mid video install`"
+    };
+    format!("{short} ({hint})")
 }
 
 /// A started yt-dlp; stopped with everything it launched if dropped before it finished.
@@ -499,32 +507,51 @@ impl Video {
         }
         // A relative output name, run from inside `dir`: yt-dlp expands `%(…)s`, `$VAR` and
         // `~` in output paths, so neither the folder nor the video's title may appear in it.
-        args.extend(["-o", "media.%(ext)s", "--load-info-json", "info.json"].map(String::from));
+        args.extend(["-o", "media.%(ext)s"].map(String::from));
 
+        // YouTube now and then refuses a track part-way through (HTTP 403), even on addresses
+        // it signed moments earlier; asked again, it signs new ones that work. The saved
+        // description holds the refused addresses, so a retry has yt-dlp read the page afresh,
+        // and it carries on from the part already saved.
+        let mut source = ["--load-info-json", "info.json"].map(String::from).to_vec();
         // Picture and sound arrive one after the other, each counting from zero.
         let (mut earlier, mut current) = (0u64, 0u64);
-        self.tool
-            .run(args, Some(dir), control, |line| {
-                let Some(bytes) = line
-                    .strip_prefix("MID ")
-                    .and_then(|n| n.trim().parse::<u64>().ok())
-                else {
-                    return;
-                };
-                if bytes < current {
-                    earlier += current;
+        for retries_left in (0..3).rev() {
+            let attempt = [args.as_slice(), &source].concat();
+            let ran = self
+                .tool
+                .run(attempt, Some(dir), control, |line| {
+                    let Some(bytes) = line
+                        .strip_prefix("MID ")
+                        .and_then(|n| n.trim().parse::<u64>().ok())
+                    else {
+                        return;
+                    };
+                    if bytes < current {
+                        earlier += current;
+                    }
+                    current = bytes;
+                    if let Some(report) = progress {
+                        let downloaded = earlier + current;
+                        report(Progress {
+                            downloaded,
+                            total: self.size.map(|s| s.max(downloaded)),
+                            connections: 1,
+                        });
+                    }
+                })
+                .await;
+            match ran {
+                Err(Error::Other(e)) if e.contains("HTTP Error 403") && retries_left > 0 => {
+                    tracing::info!(target: "mid_core::site", "refused part-way; asking the page again");
+                    source = vec!["--".into(), self.url.clone()];
                 }
-                current = bytes;
-                if let Some(report) = progress {
-                    let downloaded = earlier + current;
-                    report(Progress {
-                        downloaded,
-                        total: self.size.map(|s| s.max(downloaded)),
-                        connections: 1,
-                    });
+                other => {
+                    other?;
+                    break;
                 }
-            })
-            .await?;
+            }
+        }
 
         let media = dir.join(format!("media.{}", self.ext));
         let size = tokio::fs::metadata(&media)
@@ -799,5 +826,13 @@ mod tests {
         assert_eq!(explain(bot), ROBOT_CHECK);
         assert!(explain("yt-dlp: error: no such option: --js-runtimes").contains("too old"));
         assert!(explain("").starts_with("the video tool failed"));
+        let stale = "WARNING: Your yt-dlp version (2026.08.19) is older than 90 days!\n\
+                     ERROR: unable to download video data: HTTP Error 403: Forbidden\n";
+        assert!(
+            explain(stale).starts_with("unable to download video data: HTTP Error 403")
+                && explain(stale).contains("more than 90 days old"),
+            "{}",
+            explain(stale)
+        );
     }
 }

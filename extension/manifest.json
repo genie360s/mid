@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "mid — Download with mid",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Detects videos, audio and streams on the pages you visit and downloads them with the mid download manager.",
   "permissions": [
     "downloads",
@@ -17,7 +17,19 @@
   "background": {
     "service_worker": "background.js"
   },
+  "icons": {
+    "16": "icons/16x16.png",
+    "32": "icons/32x32.png",
+    "48": "icons/48x48.png",
+    "128": "icons/128x128.png"
+  },
   "action": {
+    "default_icon": {
+      "16": "icons/16x16.png",
+      "32": "icons/32x32.png",
+      "48": "icons/48x48.png",
+      "128": "icons/128x128.png"
+    },
     "default_title": "mid — media found on this page",
     "default_popup": "popup.html"
   },

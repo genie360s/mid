@@ -5,6 +5,45 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
 
 ---
 
+## 2026-12-20 14:10:00 EAT — YouTube: a 403 part-way through no longer fails the download
+
+Bug: a YouTube video stopped at 10 of 80 MB with `HTTP Error 403: Forbidden`. yt-dlp fetches
+DASH tracks in 10 MiB range requests and YouTube refuses one now and then, even on URLs signed
+seconds earlier. Intermittent (2 of 8 runs on the same video). Ruled out by experiment: URL
+expiry, replaying `info.json` itself, `available_at`. The YoutubeDL project's fallback
+(`player_client=web_embedded,web,android_vr`) 403'd too.
+
+- **Fix** (`site.rs` `Video::fetch`): on a 403, up to 2 retries with yt-dlp reading the page
+  afresh (`-- <url>` instead of `--load-info-json`); it resumes from the saved `.part`.
+- **Test** `regression_engine.rs` R8: a shell-script stand-in yt-dlp, Unix only (no WSL on the
+  desktop PC, so it first runs in CI). Verified on Windows end to end with the built CLI plus a Go
+  stand-in that cuts the first run at 5 MB with the 403 line: before the fix it failed with the
+  user's exact message; after it, 3/3 complete with yt-dlp 2026.12.12.
+- **Stale yt-dlp matters too:** mid had no managed copy and used winget's 2026.08.19, whose
+  client YouTube refused more and more (1/3 with the fix). Ran `mid video install` on this PC:
+  `%APPDATA%\mid\bin\yt-dlp.exe` is 2026.12.12 now. The installed app still lacks the code fix
+  until it is rebuilt. Not committed (owner did not ask).
+- Done: when yt-dlp warns it is >90 days old, the error says so and points at `mid video install`.
+
+## 2026-12-20 15:30:00 EAT — Icon: Sankofa; accent: Macheo, switchable
+
+- **Icon** on every exe: `mid.exe` (build.rs + mid.rc, embed-resource), installer and uninstaller
+  (`installerIcon`/`uninstallerIcon`), extension (16/32/48/128), sidebar logo. Master
+  `src-tauri/app-icon.svg`. Two rounds on the canvas https://claude.ai/artifact/BAqTrSkghDtHAhZbPBdBo9:
+  arrows rejected ("ugly, use something African"); Sankofa chosen over Maasai collar, Zanzibar
+  door, kanga.
+- **Accent**: teal replaced (owner: it felt sad). Macheo default, Jacaranda and Waridi in Options ›
+  Colour; CSS variables, `localStorage` `mid.accent`. Palettes in `memory/design.md`. The extension is
+  fixed to Macheo.
+- Verified: gate green; UI checked with agent-browser in all three palettes, choice survives reload,
+  unknown value falls back to Macheo.
+- Next: the extension could follow the app's palette (send it over native messaging).
+- Released as **0.1.4** (PR #3, tag `v0.1.4`; `release.yml` drafts the release with every
+  platform's build). Open: a padded macOS-only icon master (the mark fills 896/1024; Apple's
+  grid is 824), not yet seen in a real Dock.
+
+---
+
 ## 2026-12-19 14:50:00 EAT — Windows: the installer sets everything up
 
 First run on Windows. The 0.1.1 installer shipped no CLI and no extension folder, so the README's

@@ -282,3 +282,40 @@ fn r7_store_save_is_not_safe_concurrently() {
     assert_eq!(torn.load(Ordering::Relaxed), 0);
     assert!(final_ok);
 }
+
+/// R8: YouTube refused a video part-way through (HTTP 403) and the download failed. Asked
+/// again, it signs new addresses that work, so mid must retry with yt-dlp reading the page
+/// afresh rather than replaying the refused addresses from the saved description.
+/// The stand-in yt-dlp is a shell script, so this runs on Unix (as CI does).
+#[cfg(unix)]
+#[tokio::test]
+async fn r8_video_refused_part_way_is_fetched_again() {
+    use mid_core::site::{Quality, Tool};
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir().unwrap();
+    let bin = data.path().join("mid").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("yt-dlp");
+    std::fs::write(
+        &fake,
+        r#"#!/bin/sh
+case "$*" in
+  *" -J "*) echo '{"title":"clip","ext":"mp4"}' ;;
+  *--load-info-json*) echo "ERROR: unable to download video data: HTTP Error 403: Forbidden" >&2; exit 1 ;;
+  *" -- https://www.youtube.com/watch?v=x") echo picture > media.mp4 ;;
+  *) echo "ERROR: unexpected: $*" >&2; exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let tool = Tool::find(data.path(), None).expect("the stand-in yt-dlp");
+    let video = tool
+        .probe("https://www.youtube.com/watch?v=x", Quality::P360)
+        .await
+        .unwrap();
+    let work = data.path().join("work");
+    let media = video.fetch(&work, 0, None, None).await.unwrap();
+    assert_eq!(std::fs::read_to_string(media).unwrap(), "picture\n");
+}

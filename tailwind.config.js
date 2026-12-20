@@ -17,11 +17,13 @@ export default {
           text: "#e7e9ec", // primary text
           muted: "#868d99", // secondary text
           faint: "#5b616c", // tertiary / disabled
-          accent: "#5eead4", // emphasis, progress fill (teal)
-          accent2: "#2dd4bf", // primary button base
+          // The accent, and the status colours it must stay apart from, come from CSS variables
+          // so the user can switch palettes (ui/src/styles.css, ACCENTS in ui/src/main.js).
+          accent: "rgb(var(--mid-accent) / <alpha-value>)", // emphasis, progress fill
+          accent2: "rgb(var(--mid-accent2) / <alpha-value>)", // primary button base
           success: "#4ade80",
-          warn: "#fbbf24",
-          danger: "#f87171",
+          warn: "rgb(var(--mid-warn) / <alpha-value>)",
+          danger: "rgb(var(--mid-danger) / <alpha-value>)",
         },
       },
       boxShadow: {

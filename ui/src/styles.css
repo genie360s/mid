@@ -8,6 +8,25 @@
 
 :root {
   color-scheme: dark;
+  /* Accent palettes, as "R G B" for Tailwind's alpha modifiers. Macheo (sunrise) is the
+     default; warnings and errors shift with each palette so they never look like the accent.
+     See memory/design.md. */
+  --mid-accent: 255 181 71; /* #ffb547 */
+  --mid-accent2: 255 122 69; /* #ff7a45 */
+  --mid-warn: 253 224 71; /* #fde047 */
+  --mid-danger: 239 68 68; /* #ef4444 */
+}
+:root[data-accent="jacaranda"] {
+  --mid-accent: 200 168 255; /* #c8a8ff */
+  --mid-accent2: 157 123 255; /* #9d7bff */
+  --mid-warn: 251 191 36; /* #fbbf24 */
+  --mid-danger: 248 113 113; /* #f87171 */
+}
+:root[data-accent="waridi"] {
+  --mid-accent: 255 143 199; /* #ff8fc7 */
+  --mid-accent2: 255 95 162; /* #ff5fa2 */
+  --mid-warn: 251 191 36; /* #fbbf24 */
+  --mid-danger: 239 68 68; /* #ef4444 */
 }
 
 html,
@@ -15,11 +34,11 @@ body {
   height: 100%;
 }
 
-/* Subtle premium backdrop: a faint teal glow bleeding from the top-left. */
+/* Subtle premium backdrop: a faint accent glow bleeding from the top-left. */
 body {
   background-image: radial-gradient(
     1200px 600px at -10% -20%,
-    rgba(45, 212, 191, 0.06),
+    rgb(var(--mid-accent2) / 0.06),
     transparent 60%
   );
   font-feature-settings: "liga" 0; /* DM Mono reads cleaner without ligatures in UI */
@@ -42,7 +61,7 @@ body {
 }
 
 ::selection {
-  background: rgba(94, 234, 212, 0.25);
+  background: rgb(var(--mid-accent) / 0.25);
 }
 
 /* Indeterminate shimmer for a running download with unknown total. */
