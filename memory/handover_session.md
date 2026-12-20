@@ -41,6 +41,12 @@ expiry, replaying `info.json` itself, `available_at`. The YoutubeDL project's fa
 - Released as **0.1.4** (PR #3, tag `v0.1.4`; `release.yml` drafts the release with every
   platform's build). Open: a padded macOS-only icon master (the mark fills 896/1024; Apple's
   grid is 824), not yet seen in a real Dock.
+- README reel re-recorded for 0.1.4 (`docs/reel.mp4` + `.gif`, 27 s). Recipe: run the installed
+  app sandboxed (`MID_DATA_DIR=<tmp>`, `WEBVIEW2_USER_DATA_FOLDER=<tmp>`,
+  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`), drive it with
+  `agent-browser --cdp 9333` (`record start/stop`), feed it with `mid add` against a local
+  Range-capable server throttled per connection, title/CLI/end cards as HTML screenshots,
+  cut and caption with ffmpeg `drawtext`. README also gained the logo and a 'The logo' section.
 
 ---
 
