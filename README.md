@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./src-tauri/app-icon.svg" width="112" alt="mid's logo: Sankofa, an Adinkra symbol, in gold on deep brown">
+
 # mid
 
 **A fast, honest, segmented download manager.**
@@ -9,9 +11,9 @@ Rust engine · desktop app · CLI + background daemon · Chrome & Edge extension
 [![CI](https://github.com/genie360s/mid/actions/workflows/ci.yml/badge.svg)](https://github.com/genie360s/mid/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](./LICENSE)
 
-<a href="./docs/reel.mp4"><img src="./docs/reel.gif" alt="mid downloading four files at once; one disguised executable ends up quarantined" width="800"></a>
+<a href="./docs/reel.mp4"><img src="./docs/reel.gif" alt="mid downloading four files at once, one disguised executable ending up quarantined, then the app switching between its three colours" width="800"></a>
 
-<sub>23-second reel recorded from the real app and CLI · <a href="./docs/reel.mp4">full-quality MP4 (260 KB)</a></sub>
+<sub>27-second reel recorded from the real app (0.1.4) and CLI · <a href="./docs/reel.mp4">full-quality MP4 (390 KB)</a></sub>
 
 </div>
 
@@ -70,6 +72,7 @@ Requires Rust (stable) and, for the UI and extension tests, Node 20+.
   **spider** ("download all links").
 - **Never overwrites your files** — a second `report.pdf` becomes `report (1).pdf`.
 - **Background mode** — `mid daemon` serves the browser extension and CLI with no window.
+- **Your colour** — Macheo (sunrise, the default), Jacaranda or Waridi, in *Options → Colour*.
 - **No telemetry.** mid talks only to the servers you download from.
 
 ## Safety: quarantine until you accept
@@ -199,6 +202,8 @@ and joining the tracks with ffmpeg; mid does the same, on your own computer.
 
 Pages on other sites that contain a video but no downloadable file are tried the same way.
 
+- If YouTube refuses a track part-way through, mid asks the page again and carries on from
+  where it stopped.
 - If a site stops working, press **Update** (or run `mid video install` again).
 - After many downloads YouTube may ask your connection to prove it is not a robot; mid retries,
   then tells you to wait. Your cookies are never given to yt-dlp, so private and
@@ -267,6 +272,12 @@ Windows will warn on first launch.
 mid's detection and transfer design is informed by static reverse-engineering research into
 Internet Download Manager, kept outside this repository. mid is an independent, clean-room
 implementation and ships none of IDM's code or assets.
+
+## The logo
+
+mid's mark is **Sankofa**, an Adinkra symbol of the Akan people of Ghana. It means "go back and
+fetch it", which is what mid does when a download is interrupted. The master is
+`src-tauri/app-icon.svg`; `npx tauri icon src-tauri/app-icon.svg` regenerates every app icon from it.
 
 ## License
 
