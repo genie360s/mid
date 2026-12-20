@@ -99,7 +99,7 @@ test("manifest is a valid MV3 manifest for Chrome and Edge", () => {
   // Seeing media on any page needs access to every page; nothing narrower can detect it.
   assert.deepEqual(manifest.host_permissions, ["<all_urls>"]);
   const scripts = manifest.content_scripts.flatMap((entry) => entry.js);
-  for (const file of [manifest.background.service_worker, manifest.options_ui.page, "options.js", manifest.action.default_popup, "popup.js", ...scripts]) {
+  for (const file of [manifest.background.service_worker, manifest.options_ui.page, "options.js", manifest.action.default_popup, "popup.js", ...scripts, ...Object.values(manifest.icons), ...Object.values(manifest.action.default_icon)]) {
     assert.ok(existsSync(new URL(`extension/${file}`, root)), `${file} is missing`);
   }
   assert.match(read("extension/options.html"), /<script src="options\.js"><\/script>/);

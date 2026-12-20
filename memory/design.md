@@ -12,7 +12,11 @@ The **mid** design system and UX standards — single source of truth for the de
 
 ## Brand
 - Name: **mid** (lowercase). Tone: fast, honest, technical, unfussy.
-- Icon: a teal download glyph on a dark rounded square (`src-tauri/app-icon.png`).
+- Icon: Sankofa, the Adinkra symbol of the Akan people (Ghana), "go back and fetch it", as mid
+  does when it resumes; gold `#f2b544` on deep earth `#1c1410`. Master `src-tauri/app-icon.svg`;
+  `npx tauri icon src-tauri/app-icon.svg` regenerates the app icons, and with
+  `-o extension/icons -p 16,32,48,128` the extension's. Chosen 2026-12-20 over arrow marks and
+  three other heritage marks (Maasai collar, Zanzibar door, kanga).
 
 ## Design tokens
 Defined in `tailwind.config.js` (`theme.extend`):
