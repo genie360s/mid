@@ -6,6 +6,7 @@
 //   node scripts/version.mjs            sync every file to VERSION
 //   node scripts/version.mjs 0.2.0      set VERSION to 0.2.0, then sync
 //   node scripts/version.mjs --check    exit 1 if any file disagrees (run by the install scripts and CI)
+//   node scripts/version.mjs --notes    print this version's section of CHANGELOG.md (release notes)
 //
 // Two places need no copy at all: the desktop app takes its version from src-tauri/Cargo.toml,
 // and the UI label is filled in from VERSION at build time (vite.config.js).
@@ -26,6 +27,20 @@ if (requested) {
 }
 const version = read("VERSION").trim();
 if (!valid(version)) throw new Error(`VERSION holds "${version}", expected MAJOR.MINOR.PATCH`);
+
+// Every version says what is new in it: the app and the GitHub release both show that section.
+const sections = read("CHANGELOG.md").replace(/\r\n/g, "\n").split(/^## /m);
+const notes = sections.find((s) => s.startsWith(`${version}\n`))?.slice(version.length).trim();
+if (args.includes("--notes") || check) {
+  if (!notes) {
+    console.error(`CHANGELOG.md has no "## ${version}" section`);
+    process.exit(1);
+  }
+  if (!check) {
+    console.log(notes);
+    process.exit(0);
+  }
+}
 
 // The first `version = "…"` line of a Cargo manifest is the package's own.
 const cargoToml = (text) => text.replace(/^version = "[^"]*"/m, `version = "${version}"`);

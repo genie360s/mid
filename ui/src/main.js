@@ -5,14 +5,16 @@ import {
   Download, Plus, ShieldCheck, Link, ScanSearch, Layers, CircleArrowDown,
   CircleCheck, Film, Music, FileText, Package, FileArchive, Image, Inbox, File,
   Play, Pause, Square, OctagonX, Trash2, ListX, CalendarClock, ScrollText,
-  Settings, Gauge, X, Info, ListChecks, ShieldAlert,
+  Settings, Gauge, X, Info, ListChecks, ShieldAlert, ExternalLink, FolderOpen, FolderDown, Sparkles,
 } from "lucide";
+import { play, SOUND_NAMES } from "./sounds.js";
+import changelog from "../../CHANGELOG.md?raw";
 
 const ICONS = {
   Download, Plus, ShieldCheck, Link, ScanSearch, Layers, CircleArrowDown,
   CircleCheck, Film, Music, FileText, Package, FileArchive, Image, Inbox, File,
   Play, Pause, Square, OctagonX, Trash2, ListX, CalendarClock, ScrollText,
-  Settings, Gauge, X, Info, ListChecks, ShieldAlert,
+  Settings, Gauge, X, Info, ListChecks, ShieldAlert, ExternalLink, FolderOpen, FolderDown, Sparkles,
 };
 
 // Tauri API is available only inside the desktop shell; import lazily so a browser preview
@@ -40,7 +42,12 @@ applyAccent(localStorage.getItem("mid.accent"));
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const render = () => createIcons({ icons: ICONS });
+// Draw the icons that are new. Lucide would replace the drawn ones as well, every time, and a
+// button whose icon is replaced between press and release loses the click.
+const render = () => {
+  createIcons({ icons: ICONS });
+  $$("svg[data-lucide]").forEach((icon) => icon.removeAttribute("data-lucide"));
+};
 // Every string that did not originate in this file (file names, URLs, content types, error
 // text — all server- or user-controlled) goes through esc() before it reaches innerHTML.
 const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -71,7 +78,11 @@ let queues = [];
 let settings = {
   default_connections: 8, max_concurrent: 4, speed_limit: 0, retries: 0, download_dir: null,
   safety: { enabled: true, scanner: null },
+  capture: { mode: "smart", types: [] },
+  notify: { desktop: true, sound: "kalimba", flash: true, progress: true, raise: false, started: true },
+  start_at_login: true, close_to_tray: true, check_updates: true,
 };
+let defaultDir = "~/Downloads"; // where downloads go unless one says otherwise
 let view = "all";
 let selectedId = null;
 const activity = []; // {t, msg}
@@ -125,6 +136,7 @@ function navItemHtml(it) {
   </button></li>`;
 }
 function renderNav() {
+  if (pressing) return; // see renderRows
   $('[data-group="library"]').innerHTML = LIBRARY.map(navItemHtml).join("");
   $('[data-group="categories"]').innerHTML = CATEGORIES.map((c) =>
     navItemHtml({ key: c.key, label: c.label, icon: CAT_ICON[c.key] || "file" })).join("");
@@ -159,11 +171,24 @@ function barHtml(e) {
   return `<div class="h-1.5 w-full rounded-full bg-mid-border">
     <div class="h-1.5 rounded-full bg-gradient-to-r ${done ? "from-mid-success to-mid-success" : "from-mid-accent to-mid-accent2"} transition-all" style="width:${done ? 100 : pct}%"></div></div>`;
 }
+/** A folder short enough to read at a glance: a long path loses its middle, never its end. */
+function shortDir(dir) {
+  const parts = dir.split(/[\\/]/).filter(Boolean);
+  if (dir.length <= 40 || parts.length < 4) return dir;
+  const slash = dir.includes("\\") ? "\\" : "/";
+  return [dir.startsWith("/") ? "" : parts[0], "…", ...parts.slice(-2)].join(slash);
+}
+/** Where a download is, or is going: its folder, whole in the tooltip. */
+function whereHtml(e) {
+  const dir = e.path ? e.path.replace(/[\\/][^\\/]*$/, "") : e.output_dir;
+  const verb = e.status === "completed" ? "Saved in" : "Going to";
+  return `<div class="truncate text-[11px] text-mid-muted" title="${esc(e.path || dir)}&#10;from ${esc(e.url)}">${verb} ${esc(shortDir(dir))}</div>`;
+}
 function rowHtml(e) {
   const [label, cls] = STATUS[e.status] || [esc(e.status), "text-mid-muted"];
   const pct = e.size ? Math.min(100, (e.downloaded / e.size) * 100) : 0;
   const note = noteOf(e);
-  const pctText = e.status === "completed" ? "100%" : e.size ? `${pct.toFixed(0)}%` : "";
+  const pctText = e.size ? `${pct.toFixed(0)}%` : "";
   const sel = e.id === selectedId;
   return `<li data-id="${e.id}" class="grid grid-cols-[minmax(0,1fr)_72px_100px_64px_84px_150px] gap-3 items-center px-4 py-2.5 border-b border-mid-border/60 cursor-default transition ${
     sel ? "bg-mid-accent/10" : "hover:bg-mid-elevated/50"
@@ -174,7 +199,7 @@ function rowHtml(e) {
         <div class="truncate text-sm" title="${esc(e.filename)}">${esc(e.filename)}</div>
         ${e.status === "quarantined"
           ? `<div class="truncate text-[11px] text-mid-warn select-text" title="${esc(note)}">Held: ${esc(note)}</div>`
-          : `<div class="truncate text-[11px] text-mid-faint select-text" title="${esc(e.url)}">${esc(e.url)}</div>`}
+          : whereHtml(e)}
       </div>
     </div>
     <div class="text-right text-xs text-mid-muted">${humanBytes(e.size)}</div>
@@ -187,13 +212,37 @@ function rowHtml(e) {
            <button data-keep="${e.id}" class="rounded-md border border-mid-warn/50 px-2 py-1 text-[11px] text-mid-warn hover:bg-mid-warn/10" title="Release this file to its real name">Keep</button>
            <button data-discard="${e.id}" class="rounded-md border border-mid-border px-2 py-1 text-[11px] text-mid-danger hover:bg-mid-danger/10" title="Delete the held file">Delete</button>
          </div>`
+      : e.status === "completed"
+      // A finished file: the bar has nothing left to say, so its place goes to what comes next.
+      ? `<div class="flex items-center justify-end gap-1.5">
+           <button data-open="${e.id}" class="flex h-7 items-center gap-1.5 rounded-md border border-mid-accent/50 px-2.5 text-[11px] text-mid-accent hover:bg-mid-accent/10 transition" title="Open file"><i data-lucide="external-link" class="w-3.5 h-3.5"></i> Open</button>
+           <button data-folder="${e.id}" class="row-btn" title="Show in folder" aria-label="Show in folder"><i data-lucide="folder-open" class="w-3.5 h-3.5"></i></button>
+         </div>`
       : `<div class="flex items-center gap-2">${barHtml(e)}<span class="w-9 text-right text-[11px] text-mid-faint tabular-nums">${pctText}</span></div>`}
   </li>`;
 }
+// Every progress tick rebuilds the list and the sidebar. A button replaced between press and
+// release loses the click, so they wait while the pointer is down.
+let pressing = false;
+window.addEventListener("pointerdown", () => (pressing = true));
+for (const end of ["pointerup", "pointercancel"]) {
+  window.addEventListener(end, () => {
+    if (pressing) setTimeout(() => { pressing = false; renderAll(); }, 50); // after the click itself
+  });
+}
+/** The selector of the row button that has the keyboard focus, to give it back after a rebuild. */
+function focusedRowButton() {
+  const [key, id] = Object.entries(document.activeElement?.closest("#downloads button")?.dataset ?? {})[0] ?? [];
+  return key && `#downloads [data-${key}="${id}"]`;
+}
+
 function renderRows() {
+  if (pressing) return;
+  const focused = focusedRowButton();
   const rows = visible();
   $("#empty").classList.toggle("hidden", rows.length > 0);
   $("#downloads").innerHTML = rows.map(rowHtml).join("");
+  if (focused) $(focused)?.focus();
   $$("#downloads li").forEach((li) => {
     const id = Number(li.dataset.id);
     li.addEventListener("click", () => { selectedId = id; renderAll(); });
@@ -202,6 +251,8 @@ function renderRows() {
   // Row buttons act on their own row and must not also select/open it.
   $$("#downloads [data-keep]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); keepFile(Number(b.dataset.keep), b); }));
   $$("#downloads [data-discard]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); confirmDelete(Number(b.dataset.discard)); }));
+  $$("#downloads [data-open]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); call("open_file", { id: Number(b.dataset.open) }); }));
+  $$("#downloads [data-folder]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); call("show_in_folder", { id: Number(b.dataset.folder) }); }));
 }
 function renderHeader() {
   const it = [...LIBRARY, ...CATEGORIES.map((c) => ({ ...c, icon: CAT_ICON[c.key] || "file" }))].find((x) => x.key === view) || LIBRARY[0];
@@ -262,7 +313,7 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal
 async function call(cmd, args) {
   if (!inTauri) { toast("Runs in the mid desktop app"); return null; }
   try { return await invoke(cmd, args); }
-  catch (e) { toast(`${cmd} failed: ${e}`); logLine(`ERROR ${cmd}: ${e}`); return null; }
+  catch (e) { toast(`${cmd.replaceAll("_", " ")} failed: ${e}`); logLine(`ERROR ${cmd}: ${e}`); return null; }
 }
 
 async function addDownload({ url, dir, connections, filename, quality }) {
@@ -278,6 +329,9 @@ const act = {
   pause: () => selectedId != null && call("pause", { id: selectedId }).then(() => logLine(`pause #${selectedId}`)),
   stop: () => selectedId != null && call("stop", { id: selectedId }).then(() => logLine(`stop #${selectedId}`)),
   "stop-all": () => call("stop_all", {}).then(() => logLine("stop all")),
+  // From the details window; in the list these are on the row itself.
+  open: () => call("open_file", { id: selectedId }),
+  folder: () => call("show_in_folder", { id: selectedId }),
   delete: () => selectedId != null && confirmDelete(selectedId),
   clear: () => call("clear_completed", {}).then(() => logLine("cleared completed")),
   grabber: () => openGrabber(),
@@ -312,12 +366,112 @@ function confirmDelete(id) {
   call("remove", { id, deleteFiles: del }).then(() => logLine(`delete #${id}`));
 }
 
+// ── Where downloads go ──
+async function showDefaultDir() {
+  if (inTauri) defaultDir = (await call("default_dir")) || defaultDir;
+  $("#save-to-dir").textContent = shortDir(defaultDir);
+  $("#save-to").title = `Downloads are saved in ${defaultDir}. Click to change.`;
+}
+/** Make `Browse…` buttons in a dialog fill the field they name. */
+function wireBrowse(root) {
+  $$("[data-browse]", root).forEach((b) => b.addEventListener("click", async () => {
+    const field = $(`#${b.dataset.browse}`, root);
+    const dir = await call("pick_folder", { start: field.value.trim() || defaultDir });
+    if (dir) field.value = dir;
+  }));
+}
+async function changeDefaultDir() {
+  const dir = await call("pick_folder", { start: defaultDir });
+  if (!dir) return;
+  await refreshSettings();
+  settings.download_dir = dir;
+  await call("set_settings", { settings });
+  await showDefaultDir();
+  logLine(`saving to ${dir}`);
+}
+/** The engine's settings can change behind the page: the browser popup adds file types. */
+async function refreshSettings() {
+  if (inTauri) settings = (await call("get_settings")) || settings;
+}
+
+// ── New versions, and what is in them ──
+let update = null; // the newer version of mid, once one is found
+
+/** The little Markdown that CHANGELOG.md uses. The text may come from the network. */
+function notesHtml(text) {
+  const inline = (t) => esc(t)
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*(\S.*?)\*/g, "<em>$1</em>");
+  let html = "";
+  let list = false;
+  for (const line of text.split(/\r?\n/)) {
+    const item = /^\s*[-*] (.*)/.exec(line);
+    if (list !== !!item) html += (list = !!item) ? "<ul>" : "</ul>";
+    if (item) html += `<li>${inline(item[1])}</li>`;
+    else if (/^#+ /.test(line)) html += `<h2>${inline(line.replace(/^#+ /, ""))}</h2>`;
+    else if (line.trim()) html += `<p>${inline(line)}</p>`;
+  }
+  return html + (list ? "</ul>" : "");
+}
+
+function openNews() {
+  localStorage.setItem("mid.seen", __MID_VERSION__);
+  openModal("tpl-news", (root) => {
+    const show = () => {
+      const versions = changelog.slice(changelog.indexOf("\n## ")).replace(/^## /gm, "## mid ");
+      $(".news", root).innerHTML = update
+        ? `<h2>mid ${esc(update.version)} is out <span class="font-normal text-mid-muted">(you have ${esc(__MID_VERSION__)})</span></h2>${notesHtml(update.notes)}`
+        : notesHtml(versions);
+      $("#n-get", root).classList.toggle("hidden", !update);
+    };
+    show();
+    $("#n-get", root).addEventListener("click", () => call("open_update_page"));
+    $("#n-check", root).addEventListener("click", async () => {
+      if (!inTauri) return call("check_update");
+      const status = $("#n-status", root);
+      status.textContent = "Checking…";
+      try {
+        update = await invoke("check_update");
+        status.textContent = update ? "" : `mid ${__MID_VERSION__} is the newest version.`;
+        show();
+      } catch (e) { status.textContent = `Could not check: ${e}`; }
+    });
+  });
+  showNewsBar();
+}
+
+/** One line above the list: a newer mid exists, or this one is new. Gone once dismissed. */
+function showNewsBar() {
+  const seen = localStorage.getItem("mid.seen");
+  const news = update
+    ? { text: `mid ${update.version} is available`, key: "mid.skipped", value: update.version, get: true }
+    : { text: `mid was updated to ${__MID_VERSION__}`, key: "mid.seen", value: __MID_VERSION__ };
+  // Someone who has never used mid does not need to hear what changed in it.
+  if (!update && !seen && !entries.size) localStorage.setItem("mid.seen", __MID_VERSION__);
+  const bar = $("#news-bar");
+  $("#version").textContent = `v${__MID_VERSION__}${update ? " · update" : ""}`;
+  $("#version").classList.toggle("text-mid-accent", !!update);
+  bar.classList.toggle("hidden", localStorage.getItem(news.key) === news.value);
+  bar.innerHTML = `<i data-lucide="sparkles" class="w-4 h-4 text-mid-accent"></i>
+    <span class="font-medium text-mid-text">${esc(news.text)}</span><span class="flex-1"></span>
+    <button class="btn-ghost" data-news>See what's new</button>
+    ${news.get ? `<button class="btn-primary" data-get>Download it</button>` : ""}
+    <button class="modal-x" data-dismiss aria-label="Dismiss"><i data-lucide="x" class="w-4 h-4"></i></button>`;
+  $("[data-news]", bar).addEventListener("click", openNews);
+  $("[data-get]", bar)?.addEventListener("click", () => call("open_update_page"));
+  $("[data-dismiss]", bar).addEventListener("click", () => { localStorage.setItem(news.key, news.value); bar.classList.add("hidden"); });
+  render();
+}
+
 // ── Dialog openers ───────────────────────────────────────────────────────────────
 function openAddUrl() {
   openModal("tpl-addurl", (root) => {
     const pre = $("#url").value.trim();
     if (pre) $("#m-url", root).value = pre;
     $("#m-conn", root).value = settings.default_connections || 8;
+    $("#m-dir", root).placeholder = defaultDir;
+    wireBrowse(root);
     $("[data-ok]", root).addEventListener("click", () => {
       addDownload({
         url: $("#m-url", root).value.trim(),
@@ -452,13 +606,50 @@ async function showExtensionStatus(root) {
   $("#o-ext", root).addEventListener("click", () => { closeModal(); showSetupCard(true); });
 }
 
-function openOptions() {
+/** The switches in Options that are one checkbox each: [element, read, write]. */
+const SWITCHES = [
+  ["#o-login", (s) => s.start_at_login, (s, on) => (s.start_at_login = on)],
+  ["#o-updates", (s) => s.check_updates, (s, on) => (s.check_updates = on)],
+  ["#o-tray", (s) => s.close_to_tray, (s, on) => (s.close_to_tray = on)],
+  ...["desktop", "flash", "raise", "progress", "started"].map((k) =>
+    [`#o-n-${k}`, (s) => s.notify[k], (s, on) => (s.notify[k] = on)]),
+];
+const typesIn = (text) => text.split(/[\s,;]+/).filter(Boolean);
+
+async function openOptions() {
+  await refreshSettings();
+  const typesBefore = settings.capture.types;
   openModal("tpl-options", (root) => {
+    wireBrowse(root);
+    // Say what happens on this system.
+    if (!navigator.userAgent.includes("Windows")) $$("[data-windows]", root).forEach((el) => el.remove());
+    if (navigator.userAgent.includes("Mac")) {
+      $("#o-n-flash-text", root).textContent = "Bounce mid in the Dock";
+      $("#o-n-progress-text", root).textContent = "Show progress on mid's Dock icon";
+    }
+    for (const [box, read] of SWITCHES) $(box, root).checked = read(settings);
+    const sound = $("#o-n-sound", root);
+    sound.innerHTML = [["none", "No sound"], ...SOUND_NAMES].map(([key, name]) => `<option value="${key}">${name}</option>`).join("");
+    sound.value = settings.notify.sound;
+    if (!sound.value) sound.value = "none"; // a sound this version does not have
+    sound.addEventListener("change", () => play(sound.value));
+    const readSwitches = (into) => {
+      for (const [box, , write] of SWITCHES) write(into, $(box, root).checked);
+      into.notify.sound = sound.value;
+      return into;
+    };
+    $("#o-n-try", root).addEventListener("click", () => {
+      if (inTauri) call("try_notification", { prefs: readSwitches(structuredClone(settings)).notify });
+      else play(sound.value);
+    });
+    $("#o-c-mode", root).value = settings.capture.mode;
+    $("#o-c-types", root).value = typesBefore.join(", ");
     $("#o-conn", root).value = settings.default_connections;
     $("#o-max", root).value = settings.max_concurrent;
     $("#o-speed", root).value = Math.round((settings.speed_limit || 0) / 1024);
     $("#o-retry", root).value = settings.retries;
     $("#o-dir", root).value = settings.download_dir || "";
+    $("#o-dir", root).placeholder = defaultDir;
     $("#o-screen", root).checked = settings.safety?.enabled ?? true;
     // Colour applies the moment it is picked: it is a look, so Cancel does not undo it.
     const accents = $("#o-accent", root);
@@ -480,13 +671,18 @@ function openOptions() {
     $("#o-scanner", root).value = settings.safety?.scanner?.program || "";
     $("#o-scanner-args", root).value = (settings.safety?.scanner?.args || []).join(" ");
     $("[data-ok]", root).addEventListener("click", async () => {
+      // Start from the engine's current settings, so what changed meanwhile survives: a file
+      // type added from the browser popup while this dialog was open is kept.
+      await refreshSettings();
+      const added = settings.capture.types.filter((t) => !typesBefore.includes(t));
       const next = {
+        ...readSwitches(structuredClone(settings)),
+        capture: { mode: $("#o-c-mode", root).value, types: [...typesIn($("#o-c-types", root).value), ...added] },
         default_connections: Number($("#o-conn", root).value) || 8,
         max_concurrent: Number($("#o-max", root).value) || 4,
         speed_limit: (Number($("#o-speed", root).value) || 0) * 1024,
         retries: Number($("#o-retry", root).value) || 0,
         download_dir: $("#o-dir", root).value.trim() || null,
-        client: settings.client || { user_agent: null, referrer: null, cookies: null, proxy: null, headers: [], auth: null },
         safety: {
           trusted_hosts: $("#o-trusted", root).value.split(/[\s,]+/).filter(Boolean),
           enabled: $("#o-screen", root).checked,
@@ -498,6 +694,7 @@ function openOptions() {
       settings = next;
       syncSpeedSelect();
       await call("set_settings", { settings: next });
+      await showDefaultDir();
       logLine("settings saved");
       toast("Options saved");
       closeModal();
@@ -596,6 +793,9 @@ function openDetail(id) {
     $("#d-held", root).classList.toggle("hidden", !held);
     $("#d-held-why", root).textContent = held ? (e.safety?.reasons || []).join(" · ") : "";
     $('[data-d="accept"]', root).classList.toggle("hidden", !held);
+    const done = e.status === "completed";
+    $('[data-d="open"]', root).classList.toggle("hidden", !done);
+    for (const a of ["resume", "pause", "stop"]) $(`[data-d="${a}"]`, root).classList.toggle("hidden", done || held);
     $$("[data-d]", root).forEach((b) => b.addEventListener("click", () => {
       const a = b.dataset.d;
       if (a === "delete") { confirmDelete(id); closeModal(); return; }
@@ -692,7 +892,9 @@ $("#speed-limit").addEventListener("change", async (e) => {
   logLine(`speed limit ${rate ? humanSpeed(rate) : "unlimited"}`);
 });
 
-$("#version").textContent = `v${__MID_VERSION__}`; // injected by vite.config.js from VERSION
+$("#save-to").addEventListener("click", changeDefaultDir);
+
+$("#version").addEventListener("click", openNews);
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
 async function boot() {
@@ -715,6 +917,9 @@ async function boot() {
       }
       if (e.id === selectedId || view !== "all") renderAll(); else { renderRows(); renderStatus(); renderNav(); render(); }
     });
+    await listen("notice", (ev) => play(ev.payload.sound));
+    await listen("update", (ev) => { update = ev.payload; showNewsBar(); });
+    await listen("problem", (ev) => { toast(ev.payload); logLine(`ERROR ${ev.payload}`); });
     await listen("download:removed", (ev) => {
       entries.delete(ev.payload);
       if (selectedId === ev.payload) selectedId = null;
@@ -725,6 +930,9 @@ async function boot() {
     syncSpeedSelect();
   }
   renderAll();
+  showDefaultDir();
+  if (inTauri) update = await call("known_update");
+  showNewsBar();
   showSetupCard();
 }
 boot();

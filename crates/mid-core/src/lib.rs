@@ -14,6 +14,7 @@
 //! - [`mime`] — MIME/extension intelligence (downloadable allow-list, HLS/DASH).
 //! - [`safety`] — post-download malware screen and quarantine-until-accepted.
 //! - [`manager`] — many downloads with status, pause/resume/stop and events.
+//! - [`update`] — is there a newer mid?
 //! - [`host`] — the long-running host both the desktop app and `mid daemon` run.
 //!
 //! ## Example
@@ -29,7 +30,9 @@
 //! # Ok(()) }
 //! ```
 
+pub mod autostart;
 pub mod browser;
+pub mod capture;
 pub mod category;
 pub mod checksum;
 pub mod config;
@@ -45,6 +48,7 @@ pub mod manager;
 pub mod media;
 pub mod mime;
 pub mod nmh;
+pub mod notify;
 pub mod queue;
 pub mod ratelimit;
 #[cfg(windows)]
@@ -55,5 +59,6 @@ pub mod segment;
 pub mod site;
 pub mod spider;
 pub mod store;
+pub mod update;
 
 pub use error::{Error, Result};

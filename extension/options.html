@@ -13,16 +13,17 @@
   </head>
   <body>
     <h1>mid — browser integration</h1>
-    <label><input type="checkbox" id="smart" /> Smart downloads</label>
+    <label><input type="checkbox" id="smart" /> Let mid take downloads</label>
     <p class="hint">
-      Downloads worth a download manager — files of 2 MB or more, archives, installers, disk
-      images, video and audio — move to mid automatically. Everything else stays in the browser.
+      What it takes is set once for all your browsers, in the mid app under <b>Options → Browser
+      downloads</b>: files of 2 MB or more, archives, installers, disk images, video and audio,
+      plus any file types you add. Off: this browser keeps everything.
     </p>
-    <label><input type="checkbox" id="intercept" /> Move every download to mid</label>
-    <p class="hint">Not just the ones Smart downloads would pick.</p>
+    <label><input type="checkbox" id="intercept" /> Move every download from this browser</label>
+    <p class="hint">Whatever the app's settings say.</p>
     <p class="hint" style="margin-top: 1.5rem">
-      In both modes a download moves only if mid is running and can fetch the very same file;
-      otherwise (mid closed, or a file that needs your login) the browser downloads it as usual.
+      A download moves only if mid can fetch the very same file; otherwise (a file that needs
+      your login, or mid not installed) the browser downloads it as usual.
       Needs mid registered with this browser (<code>mid browser install</code>) and running
       (the desktop app, or <code>mid daemon --detach</code>).
     </p>

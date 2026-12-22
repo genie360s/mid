@@ -3,18 +3,22 @@
 // as `download:changed` / `download:removed`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use mid_core::category::Category;
 use mid_core::detect::ResourceKind;
 use mid_core::host::{Host, Stop};
-use mid_core::manager::{DownloadEntry, DownloadId, ManagerEvent};
+use mid_core::manager::{DownloadEntry, DownloadId};
+use mid_core::notify::Prefs;
 use mid_core::queue::Queue;
 use mid_core::site::{is_video_site, Quality, NOT_INSTALLED};
 use mid_core::store::Settings;
+use mid_core::update::Release;
 use serde::Serialize;
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 
 type App<'a> = State<'a, Arc<Host>>;
 
@@ -138,6 +142,35 @@ fn stop_all(host: App<'_>) {
 }
 
 #[tauri::command]
+async fn open_file(host: App<'_>, id: DownloadId) -> Result<(), String> {
+    desktop::open_file(&host, id)
+}
+
+#[tauri::command]
+async fn show_in_folder(host: App<'_>, id: DownloadId) -> Result<(), String> {
+    desktop::show_in_folder(&host, id)
+}
+
+/// Where downloads go unless one says otherwise: the setting, or the system's folder.
+#[tauri::command]
+fn default_dir(host: App<'_>) -> String {
+    host.default_dir().display().to_string()
+}
+
+/// Let the user pick a folder, starting from `start`; `None` when they cancel.
+#[tauri::command]
+async fn pick_folder(window: tauri::WebviewWindow, start: Option<String>) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = window.dialog().file().set_parent(&window);
+    if let Some(dir) = start.map(PathBuf::from).filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    // Blocking is fine here: async commands run off the main thread.
+    let picked = dialog.blocking_pick_folder()?.into_path().ok()?;
+    Some(picked.display().to_string())
+}
+
+#[tauri::command]
 fn list_downloads(host: App<'_>) -> Vec<DownloadEntry> {
     host.manager.list()
 }
@@ -177,7 +210,30 @@ fn get_settings(host: App<'_>) -> Settings {
 
 #[tauri::command]
 fn set_settings(host: App<'_>, settings: Settings) {
+    desktop::sync_autostart(&settings);
     host.apply_settings(settings);
+}
+
+/// The newer version of mid found by the last check, if any.
+#[tauri::command]
+fn known_update() -> Option<Release> {
+    desktop::known_update()
+}
+
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle) -> Result<Option<Release>, String> {
+    desktop::check_update(&app).await
+}
+
+#[tauri::command]
+fn open_update_page() -> Result<(), String> {
+    desktop::open_update_page()
+}
+
+/// Show what a finished download will do under `prefs`, before they are saved.
+#[tauri::command]
+fn try_notification(app: tauri::AppHandle, host: App<'_>, prefs: Prefs) {
+    desktop::preview(&app, &prefs, host.default_dir());
 }
 
 #[tauri::command]
@@ -367,9 +423,16 @@ fn main() {
 
     // One host per data directory: a background daemon steps aside for the app; a second
     // copy of the app does not start.
-    if !Host::take_over(&data_dir) {
+    let hidden = std::env::args().any(|a| a == mid_core::autostart::HIDDEN);
+    let already_running = || {
         eprintln!("mid is already running");
-        return;
+        // It may be in the tray: the user who started it again wants to see it.
+        if !hidden {
+            Host::show_running(&data_dir);
+        }
+    };
+    if !Host::take_over(&data_dir) {
+        return already_running();
     }
     let opened = tauri::async_runtime::block_on(async {
         let downloads = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -396,38 +459,42 @@ fn main() {
         Ok(host) => host,
         // Started at the same moment as another copy (two downloads captured while mid was
         // closed): that copy serves, and this one's browser bridge reaches it.
-        Err(mid_core::Error::AlreadyRunning) => {
-            eprintln!("mid is already running");
-            return;
-        }
+        Err(mid_core::Error::AlreadyRunning) => return already_running(),
         Err(e) => panic!("failed to initialize the download engine: {e}"),
     };
 
     let app = tauri::Builder::default()
         .manage(host.clone())
+        .plugin(tauri_plugin_dialog::init())
+        .on_window_event({
+            let host = host.clone();
+            move |window, event| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if desktop::close_to_tray(window.app_handle(), &host) {
+                        api.prevent_close();
+                    }
+                }
+            }
+        })
         .setup({
             let host = host.clone();
             move |app| {
-                // Forward manager events to the frontend (the host persists them itself).
-                let mut events = host.manager.subscribe();
                 let handle = app.handle().clone();
+                desktop::set_up(&handle, &host, hidden);
+                desktop::sync_autostart(&host.settings.lock().unwrap());
+                // Events go to the page and the user (the host persists them itself).
+                tauri::async_runtime::spawn(desktop::follow(handle.clone(), host.clone()));
+                tauri::async_runtime::spawn(desktop::watch_updates(handle.clone(), host.clone()));
+                // Launched again while running: show the window.
+                let (running, shown) = (host.clone(), handle.clone());
                 tauri::async_runtime::spawn(async move {
-                    use tokio::sync::broadcast::error::RecvError;
                     loop {
-                        match events.recv().await {
-                            Ok(ManagerEvent::Changed(entry)) => {
-                                let _ = handle.emit("download:changed", &*entry);
-                            }
-                            Ok(ManagerEvent::Removed(id)) => {
-                                let _ = handle.emit("download:removed", id);
-                            }
-                            Err(RecvError::Lagged(_)) => continue,
-                            Err(RecvError::Closed) => break,
-                        }
+                        running.show_requested().await;
+                        desktop::show(&shown);
                     }
                 });
                 // `mid shutdown` from the CLI quits the app.
-                let (host, handle) = (host.clone(), app.handle().clone());
+                let host = host.clone();
                 tauri::async_runtime::spawn(async move {
                     if host.stopped().await == Stop::Shutdown {
                         handle.exit(0);
@@ -448,9 +515,17 @@ fn main() {
             accept,
             clear_completed,
             stop_all,
+            open_file,
+            show_in_folder,
+            default_dir,
+            pick_folder,
             list_downloads,
             get_settings,
             set_settings,
+            try_notification,
+            known_update,
+            check_update,
+            open_update_page,
             set_speed_limit,
             list_queues,
             create_queue,
@@ -466,10 +541,12 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building mid");
 
-    app.run(move |_, event| {
-        if let tauri::RunEvent::Exit = event {
-            // Persist and stop workers so in-flight downloads resume on the next start.
-            tauri::async_runtime::block_on(host.close());
-        }
+    app.run(move |_app, event| match event {
+        // Persist and stop workers so in-flight downloads resume on the next start.
+        tauri::RunEvent::Exit => tauri::async_runtime::block_on(host.close()),
+        // The Dock icon was clicked while the window is hidden.
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => desktop::show(_app),
+        _ => {}
     });
 }

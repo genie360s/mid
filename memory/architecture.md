@@ -34,6 +34,10 @@ One engine, four front ends. Everything that downloads goes through `mid-core`.
 | `manager` | many downloads: status, pause/resume/stop/remove/release, events | I/O |
 | `store`, `queue`, `config` | persisted state; queues/schedules (data model); client config | pure + I/O |
 | `nmh`, `ipc` | framing + typed messages; token-guarded loopback transport | pure + I/O |
+| `capture` | which browser downloads mid takes: `Rules { mode, types }` | pure |
+| `notify` | when a download is worth telling about (`Watcher`), overall progress | pure |
+| `autostart` | start the app at login: Run key, launch agent, XDG autostart | I/O |
+| `update` | latest version on GitHub, compared with this one | pure `newer` + I/O |
 | `host` | what the app and the daemon both run; yield/take-over; resume on start | I/O |
 
 ## A download, end to end
@@ -71,7 +75,13 @@ One engine, four front ends. Everything that downloads goes through `mid-core`.
 - The app calls `Host::take_over` before opening: a daemon answers `Yield` and stands by until
   the app is gone; another app refuses, and the newcomer exits.
 - `mid` launched by a browser (first argument `chrome-extension://…`) is the native-messaging
-  bridge; it forwards only `Capture` and `Ping`.
+  bridge; it forwards only `Capture`, `Ping` and `TakeType`. An `Offer` (a download the browser
+  started, nobody asked mid for it) is judged in the bridge by `capture::Rules` read from
+  `store.json`, so a small file never starts mid. It is its own message, not a flag, so a mid
+  that does not know the rules refuses it instead of taking everything.
+- The app outside its window is `src-tauri/src/desktop.rs`: tray, close-to-tray, notifications,
+  taskbar, update check. A second launch sends `Show` to the running app. If the tray cannot be
+  created, closing quits, so a hidden window can never strand the app.
 
 ## Trust boundaries
 | Input | Guard |

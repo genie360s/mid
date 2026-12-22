@@ -48,14 +48,14 @@
 
         <div class="px-4 py-2.5 border-t border-mid-border flex items-center justify-between text-[11px] text-mid-faint">
           <span class="flex items-center gap-1.5"><i data-lucide="shield-check" class="w-3.5 h-3.5"></i> no telemetry</span>
-          <span id="version"></span>
+          <button id="version" class="hover:text-mid-text transition" title="What's new"></button>
         </div>
       </aside>
 
       <!-- ───────────────── Main ───────────────── -->
       <main class="flex flex-col min-w-0 min-h-0">
         <!-- Toolbar: labels collapse to icons (with title/aria-label) as the window narrows -->
-        <div class="h-12 flex items-center gap-1 px-2 overflow-hidden border-b border-mid-border bg-mid-surface/60 backdrop-blur text-xs">
+        <div class="h-12 flex items-center gap-0.5 px-2 overflow-hidden border-b border-mid-border bg-mid-surface/60 backdrop-blur text-xs">
           <button data-act="add" class="tb"><i data-lucide="plus" class="w-4 h-4"></i>Add URL</button>
           <span class="tb-sep"></span>
           <button data-act="resume" class="tb" data-needs-sel title="Resume" aria-label="Resume"><i data-lucide="play" class="w-4 h-4"></i><span class="hidden lg:inline">Resume</span></button>
@@ -88,15 +88,21 @@
         </div>
 
         <!-- Connect your browser: shown until the extension checks in (filled by main.js) -->
+        <div id="news-bar" class="hidden mx-4 mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-mid-accent/40 bg-mid-elevated px-3 py-2 text-xs" role="status"></div>
         <div id="setup-card" class="hidden mx-4 mt-3 rounded-lg border border-mid-accent/40 bg-mid-elevated p-3 text-xs shadow-premium" role="region" aria-label="Connect your browser"></div>
 
         <div id="detect-card" class="hidden mx-4 mt-3 rounded-lg border border-mid-border bg-mid-elevated p-3 text-xs shadow-premium"></div>
 
         <div class="flex items-center justify-between px-4 h-11 mt-1">
-          <h1 id="view-title" class="text-sm font-medium flex items-center gap-2">
+          <h1 id="view-title" class="shrink-0 text-sm font-medium flex items-center gap-2">
             <i data-lucide="layers" class="w-4 h-4 text-mid-accent"></i> All downloads
           </h1>
-          <span id="view-count" class="text-xs text-mid-muted"></span>
+          <span id="view-count" class="ml-3 shrink-0 text-xs text-mid-muted"></span>
+          <span class="flex-1"></span>
+          <button id="save-to" class="flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs text-mid-muted hover:bg-mid-elevated hover:text-mid-text transition">
+            <i data-lucide="folder-down" class="w-3.5 h-3.5 shrink-0"></i><span class="shrink-0">Saving to</span>
+            <span id="save-to-dir" class="truncate text-mid-text"></span><span class="shrink-0 text-mid-accent">Change</span>
+          </button>
         </div>
 
         <!-- Table header: Name | Size | Status | ETA | Speed | Progress (columns match rowHtml in main.js) -->
@@ -141,10 +147,10 @@
 
     <template id="tpl-addurl">
       <div class="modal">
-        <div class="modal-head"><i data-lucide="plus" class="w-4 h-4 text-mid-accent"></i> Add download<button class="modal-x" data-close><i data-lucide="x" class="w-4 h-4"></i></button></div>
+        <div class="modal-head"><i data-lucide="plus" class="w-4 h-4 text-mid-accent"></i> Add download<button class="modal-x" data-close aria-label="Close"><i data-lucide="x" class="w-4 h-4"></i></button></div>
         <div class="modal-body space-y-3">
           <label class="field"><span>URL</span><input id="m-url" type="text" spellcheck="false" placeholder="https://…" /></label>
-          <label class="field"><span>Save to</span><input id="m-dir" type="text" spellcheck="false" placeholder="(default downloads folder)" /></label>
+          <div class="field"><label for="m-dir">Save to</label><div class="flex gap-2"><input id="m-dir" class="flex-1 min-w-0" type="text" spellcheck="false" /><button type="button" class="btn-ghost" data-browse="m-dir">Browse…</button></div></div>
           <div class="grid grid-cols-2 gap-3">
             <label class="field"><span>File name</span><input id="m-file" type="text" spellcheck="false" placeholder="(from server)" /></label>
             <label class="field"><span>Format (video sites only)</span><select id="m-quality"><option value="4k">MP4 · 4K</option><option value="1080" selected>MP4 · 1080p</option><option value="720">MP4 · 720p</option><option value="360">MP4 · 360p</option><option value="mp3">MP3 · sound only</option><option value="wav">WAV · sound only</option><option value="flac">FLAC · sound only</option></select></label>
@@ -155,30 +161,61 @@
       </div>
     </template>
 
+    <template id="tpl-news">
+      <div class="modal">
+        <div class="modal-head"><i data-lucide="sparkles" class="w-4 h-4 text-mid-accent"></i> What's new<button class="modal-x" data-close aria-label="Close"><i data-lucide="x" class="w-4 h-4"></i></button></div>
+        <div class="modal-body news select-text" tabindex="0"></div>
+        <div class="modal-foot"><span id="n-status" class="mr-auto text-xs text-mid-muted" role="status"></span><button class="btn-ghost" id="n-check">Check for updates</button><button class="btn-primary hidden" id="n-get">Download it</button></div>
+      </div>
+    </template>
+
     <template id="tpl-options">
       <div class="modal">
-        <div class="modal-head"><i data-lucide="settings" class="w-4 h-4 text-mid-accent"></i> Options<button class="modal-x" data-close><i data-lucide="x" class="w-4 h-4"></i></button></div>
+        <div class="modal-head"><i data-lucide="settings" class="w-4 h-4 text-mid-accent"></i> Options<button class="modal-x" data-close aria-label="Close"><i data-lucide="x" class="w-4 h-4"></i></button></div>
         <div class="modal-body space-y-3">
-          <div class="grid grid-cols-2 gap-3">
-            <label class="field"><span>Default connections</span><input id="o-conn" type="number" min="1" max="32" /></label>
-            <label class="field"><span>Max concurrent <em class="text-mid-faint not-italic">(restart)</em></span><input id="o-max" type="number" min="1" max="16" /></label>
-          </div>
-          <div class="grid grid-cols-2 gap-3">
-            <label class="field"><span>Speed limit (KB/s, 0=∞)</span><input id="o-speed" type="number" min="0" /></label>
-            <label class="field"><span>Auto-retries</span><input id="o-retry" type="number" min="0" max="20" /></label>
-          </div>
           <fieldset class="field"><legend class="mb-1">Colour</legend>
             <div id="o-accent" class="flex gap-2"></div>
           </fieldset>
-          <label class="field"><span>Default download folder</span><input id="o-dir" type="text" spellcheck="false" placeholder="(system downloads)" /></label>
-          <label class="flex items-center gap-2 text-xs text-mid-muted"><input id="o-screen" type="checkbox" /> Screen finished downloads for malware and quarantine anything mid cannot vouch for</label>
+          <label class="check"><input id="o-login" type="checkbox" /> <span>Start mid when the computer starts <em>no window, just its icon by the clock</em></span></label>
+          <label class="check"><input id="o-tray" type="checkbox" /> <span>Closing the window keeps mid running <em>as an icon by the clock</em></span></label>
+          <label class="check"><input id="o-updates" type="checkbox" /> <span>Tell me when there is a new version of mid <em>asks GitHub once a day, sends nothing about you</em></span></label>
+
+          <h2 class="group-title">When a download finishes</h2>
+          <label class="check"><input id="o-n-desktop" type="checkbox" /> <span>Show a notification <em data-windows>with Open file and Show in folder</em></span></label>
+          <label class="check"><input id="o-n-flash" type="checkbox" /> <span id="o-n-flash-text">Flash mid in the taskbar</span></label>
+          <label class="check"><input id="o-n-raise" type="checkbox" /> <span>Bring the mid window to the front</span></label>
+          <div class="field"><label for="o-n-sound">Sound</label>
+            <div class="flex gap-2"><select id="o-n-sound" class="flex-1"></select><button type="button" id="o-n-try" class="btn-ghost">Try it</button></div></div>
+          <h2 class="group-title">While downloading</h2>
+          <label class="check"><input id="o-n-progress" type="checkbox" /> <span id="o-n-progress-text">Show progress on mid's taskbar button</span></label>
+          <label class="check"><input id="o-n-started" type="checkbox" /> <span>Tell me when mid takes a download from the browser <em>and where it is going</em></span></label>
+
+          <h2 class="group-title">Browser downloads</h2>
+          <label class="field"><span>mid takes over</span><select id="o-c-mode">
+            <option value="smart">Smart: big files, archives, apps, media</option>
+            <option value="all">Every download</option>
+            <option value="listed">Only the file types below</option></select></label>
+          <p class="text-[11px] text-mid-muted">Smart leaves small documents and pictures to the browser. Big means 2 MB or more.</p>
+          <label class="field"><span>Always take these file types too</span><input id="o-c-types" type="text" spellcheck="false" placeholder="psd, blend, epub" /></label>
+          <div id="o-ext-box" class="hidden rounded-lg border border-mid-border px-3 py-2 text-xs">
+            <div class="flex items-center gap-2"><span class="flex-1">Browser extension: <b id="o-ext-state">…</b></span><button id="o-ext" class="btn-ghost">Set up again</button></div>
+          </div>
+
+          <h2 class="group-title">Downloads</h2>
+          <div class="field"><label for="o-dir">Save downloads in</label><div class="flex gap-2"><input id="o-dir" class="flex-1 min-w-0" type="text" spellcheck="false" /><button type="button" class="btn-ghost" data-browse="o-dir">Browse…</button></div></div>
+          <div class="grid grid-cols-2 gap-3">
+            <label class="field"><span>Default connections</span><input id="o-conn" type="number" min="1" max="32" /></label>
+            <label class="field"><span>Max concurrent <em class="text-mid-faint not-italic">(restart)</em></span><input id="o-max" type="number" min="1" max="16" /></label>
+            <label class="field"><span>Speed limit (KB/s, 0=∞)</span><input id="o-speed" type="number" min="0" /></label>
+            <label class="field"><span>Auto-retries</span><input id="o-retry" type="number" min="0" max="20" /></label>
+          </div>
           <div class="rounded-lg border border-mid-border px-3 py-2 text-xs">
             <div class="flex items-center gap-2"><span class="flex-1">Video sites (YouTube and others): <b id="o-video-state">…</b></span><button id="o-video" class="btn-ghost">Turn on</button></div>
             <div id="o-video-note" class="mt-1 text-mid-faint">Downloads the open-source yt-dlp. Save only what you have the right to; some sites, YouTube included, forbid downloading in their terms.</div>
           </div>
-          <div id="o-ext-box" class="hidden rounded-lg border border-mid-border px-3 py-2 text-xs">
-            <div class="flex items-center gap-2"><span class="flex-1">Browser extension: <b id="o-ext-state">…</b></span><button id="o-ext" class="btn-ghost">Set up again</button></div>
-          </div>
+
+          <h2 class="group-title">Safety</h2>
+          <label class="check"><input id="o-screen" type="checkbox" /> <span>Screen finished downloads for malware and quarantine anything mid cannot vouch for</span></label>
           <label class="field"><span>Trusted download sites (programs from these, over HTTPS, are not held)</span><input id="o-trusted" type="text" spellcheck="false" placeholder="microsoft.com, apple.com" /></label>
           <div class="grid grid-cols-2 gap-3">
             <label class="field"><span>Extra virus scanner (program path)</span><input id="o-scanner" type="text" spellcheck="false" placeholder="(optional)" /></label>
@@ -191,7 +228,7 @@
 
     <template id="tpl-scheduler">
       <div class="modal">
-        <div class="modal-head"><i data-lucide="calendar-clock" class="w-4 h-4 text-mid-accent"></i> Scheduler &amp; queues<button class="modal-x" data-close><i data-lucide="x" class="w-4 h-4"></i></button></div>
+        <div class="modal-head"><i data-lucide="calendar-clock" class="w-4 h-4 text-mid-accent"></i> Scheduler &amp; queues<button class="modal-x" data-close aria-label="Close"><i data-lucide="x" class="w-4 h-4"></i></button></div>
         <div class="modal-body space-y-3">
           <div class="flex gap-2">
             <input id="q-name" type="text" spellcheck="false" placeholder="New queue name…" class="flex-1 bg-mid-elevated border border-mid-border rounded-lg px-3 py-2 text-sm outline-none focus:border-mid-accent/60 select-text" />
@@ -206,7 +243,7 @@
 
     <template id="tpl-grabber">
       <div class="modal">
-        <div class="modal-head"><i data-lucide="film" class="w-4 h-4 text-mid-accent"></i> Media grabber<button class="modal-x" data-close><i data-lucide="x" class="w-4 h-4"></i></button></div>
+        <div class="modal-head"><i data-lucide="film" class="w-4 h-4 text-mid-accent"></i> Media grabber<button class="modal-x" data-close aria-label="Close"><i data-lucide="x" class="w-4 h-4"></i></button></div>
         <div class="modal-body space-y-3">
           <label class="field"><span>Stream URL (.m3u8 / .mpd / page)</span><input id="g-url" type="text" spellcheck="false" placeholder="https://…/playlist.m3u8" /></label>
           <div id="g-info" class="text-xs text-mid-muted"></div>
@@ -217,7 +254,7 @@
 
     <template id="tpl-logs">
       <div class="modal modal-wide">
-        <div class="modal-head"><i data-lucide="scroll-text" class="w-4 h-4 text-mid-accent"></i> Activity log<button class="modal-x" data-close><i data-lucide="x" class="w-4 h-4"></i></button></div>
+        <div class="modal-head"><i data-lucide="scroll-text" class="w-4 h-4 text-mid-accent"></i> Activity log<button class="modal-x" data-close aria-label="Close"><i data-lucide="x" class="w-4 h-4"></i></button></div>
         <div class="modal-body"><pre id="log-body" class="text-[11px] leading-relaxed text-mid-muted whitespace-pre-wrap max-h-[50vh] overflow-y-auto select-text"></pre></div>
         <div class="modal-foot"><button class="btn-ghost" data-clear-log>Clear</button><button class="btn-ghost" data-close>Close</button></div>
       </div>
@@ -225,7 +262,7 @@
 
     <template id="tpl-detail">
       <div class="modal modal-wide">
-        <div class="modal-head"><i data-lucide="info" class="w-4 h-4 text-mid-accent"></i> <span id="d-title">Download</span><button class="modal-x" data-close><i data-lucide="x" class="w-4 h-4"></i></button></div>
+        <div class="modal-head"><i data-lucide="info" class="w-4 h-4 text-mid-accent"></i> <span id="d-title">Download</span><button class="modal-x" data-close aria-label="Close"><i data-lucide="x" class="w-4 h-4"></i></button></div>
         <div class="modal-body space-y-3">
           <div id="d-grid" class="grid grid-cols-[110px_1fr] gap-y-1.5 text-xs"></div>
           <div id="d-bar"></div>
@@ -239,6 +276,8 @@
           <button class="btn-ghost" data-d="pause"><i data-lucide="pause" class="w-3.5 h-3.5"></i> Pause</button>
           <button class="btn-ghost" data-d="stop"><i data-lucide="square" class="w-3.5 h-3.5"></i> Stop</button>
           <span class="flex-1"></span>
+          <button class="btn-primary hidden" data-d="open"><i data-lucide="external-link" class="w-3.5 h-3.5"></i> Open file</button>
+          <button class="btn-ghost" data-d="folder"><i data-lucide="folder-open" class="w-3.5 h-3.5"></i> Folder</button>
           <button class="btn-ghost text-mid-warn hidden" data-d="accept"><i data-lucide="shield-check" class="w-3.5 h-3.5"></i> Keep file</button>
           <button class="btn-ghost text-mid-danger" data-d="delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Delete</button>
           <button class="btn-ghost" data-close>Close</button>

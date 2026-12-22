@@ -1,7 +1,8 @@
 name: Release
 
 # Push the tag v<VERSION> (e.g. v0.1.0) to build the CLI and the desktop app for every platform and attach
-# them to a draft GitHub release (publish it by hand once the notes are written).
+# them to a draft GitHub release, with that version's section of CHANGELOG.md as its notes. Publish
+# it by hand: that is when running copies of mid start telling people about it.
 on:
   push:
     tags: ["v*"]
@@ -20,8 +21,9 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          node scripts/version.mjs --notes > notes.md
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --draft --title "mid $GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" --draft --title "mid $GITHUB_REF_NAME" --notes-file notes.md
 
   build:
     needs: draft

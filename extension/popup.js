@@ -59,13 +59,13 @@ async function render() {
     return row;
   }));
 
-  // The Smart downloads switch.
+  // The per-browser switch; what mid takes is set in the app.
   const settings = await chrome.storage.sync.get({ smart: true, intercept: false });
-  const show = () => ($("smart-state").textContent = settings.intercept ? "all downloads" : settings.smart ? "on" : "off");
+  const show = () => ($("smart-state").textContent = settings.intercept ? "everything" : settings.smart ? "on" : "off");
   $("smart").checked = settings.smart || settings.intercept;
   show();
   $("smart").addEventListener("change", () => {
-    // Switching it off turns off "move everything" too; switching it on means smart mode.
+    // Switching it off turns off "move everything" too; switching it on means mid's own rules.
     Object.assign(settings, { smart: $("smart").checked, intercept: false });
     chrome.storage.sync.set(settings);
     show();
@@ -87,6 +87,31 @@ async function render() {
       const result = await chrome.runtime.sendMessage({ type: "mid:move", id: item.id });
       button.textContent = result.ok ? "Moved ✓" : "Kept in browser";
       $("status").textContent = result.ok ? "" : `mid: ${result.error}`;
+    });
+    row.append(info, button);
+    return row;
+  }));
+
+  // The last downloads the browser kept: the place to notice mid should have taken one.
+  const kept = await chrome.downloads.search({ state: "complete", orderBy: ["-startTime"], limit: 20 });
+  const types = new Map(); // one row per file type, newest first
+  for (const item of kept) {
+    const name = (item.filename || "").split(/[\\/]/).pop();
+    const ext = /[^.]\.([a-z0-9]{1,16})$/i.exec(name)?.[1].toLowerCase();
+    if (ext && !types.has(ext) && types.size < 3) types.set(ext, name);
+  }
+  $("recent-title").textContent = types.size ? "Kept by the browser" : "";
+  $("recent").replaceChildren(...[...types].map(([ext, name]) => {
+    const row = document.createElement("li");
+    const info = Object.assign(document.createElement("div"), { className: "info", title: name });
+    info.append(Object.assign(document.createElement("div"), { className: "name", textContent: name }));
+    const button = Object.assign(document.createElement("button"), { textContent: `Always take .${ext}` });
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      const result = await chrome.runtime.sendMessage({ type: "mid:take-type", ext });
+      button.textContent = result.ok ? "Will do ✓" : "Failed";
+      $("status").textContent = result.ok ? "" : `mid: ${result.error}`;
+      if (!result.ok) button.disabled = false;
     });
     row.append(info, button);
     return row;

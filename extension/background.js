@@ -26,13 +26,18 @@ async function cookiesFor(url) {
  * identity and its cookies for that site (plus the page address the caller passes as
  * `referrer`). Many media and file servers refuse a request without them. They go only to
  * mid on this machine.
+ * `type` is "offer" when nobody asked mid for this download (see below).
  */
-async function sendToMid(payload) {
+async function sendToMid(payload, type = "capture") {
   if (!FETCHABLE.test(payload.url || "")) {
     return { ok: false, error: "mid can only download http, https and ftp links" };
   }
   const cookies = await cookiesFor(payload.url);
-  const message = { type: "capture", ...payload, user_agent: navigator.userAgent, ...(cookies ? { cookies } : {}) };
+  return askMid({ type, ...payload, user_agent: navigator.userAgent, ...(cookies ? { cookies } : {}) });
+}
+
+/** Send one message to mid. Resolves `{ ok: true }` or `{ ok: false, error }`; never rejects. */
+function askMid(message) {
   return new Promise((resolve) => {
     chrome.runtime.sendNativeMessage(HOST, message, (reply) => {
       const error = chrome.runtime.lastError
@@ -202,34 +207,31 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     // "Move to mid" in the popup, for a download the browser is already running.
     chrome.downloads.search({ id: message.id }).then(([item]) =>
       item ? moveToMid(item) : { ok: false, error: "that download is gone" }).then(respond);
+  } else if (message.type === "mid:take-type") {
+    // "Always take .psd" in the popup: from now on, in every browser.
+    askMid({ type: "take_type", ext: message.ext }).then(respond);
   } else {
     return false;
   }
   return true; // the reply is sent asynchronously
 });
 
-// ---- smart downloads -------------------------------------------------------------------
+// ---- downloads the browser starts --------------------------------------------------------
 //
-// A download the browser has started can be moved to mid: automatically, when "Smart
-// downloads" is on and the file is worth it, or by hand from the popup ("Move to mid").
-// Either way mid first verifies it can fetch the very same file (see Host::capture), and the
-// browser's own download is stopped only after mid has accepted — if mid is not running, is
-// not installed, or would get a login page instead, the browser simply carries on.
+// Every download is held at the point where the browser is about to name it, and offered to
+// mid. While it is held the browser shows nothing: no Save dialog, no download bubble. mid
+// answers by the user's rules (Options in the app; crates/mid-core/src/capture.rs) and checks
+// it can fetch the very same file (Host::capture). Only once mid has accepted is the browser's
+// download cancelled. On any other answer it is let go and the browser carries on as if
+// nothing had happened: mid does not want it, is not installed, or would get a login page.
 
 const SETTINGS = { smart: true, intercept: false }; // defaults; `intercept` = move everything
-const SMART_MIN_BYTES = 2 * 1024 * 1024;
-// Worth a download manager whatever the size: archives, images of disks, installers, media.
-const SMART_TYPES = /\.(zip|rar|7z|gz|tgz|bz2|xz|zst|tar|iso|img|dmg|pkg|exe|msi|msix|deb|rpm|appimage|apk|jar|mp4|m4v|mkv|webm|mov|avi|flv|mp3|m4a|flac|wav|ogg|opus)$/i;
 
-/** Should this browser download be moved to mid under the user's settings? */
-function worthMoving(item, settings) {
-  if (settings.intercept) return true;
-  if (!settings.smart) return false;
-  return item.fileSize >= SMART_MIN_BYTES || item.totalBytes >= SMART_MIN_BYTES || SMART_TYPES.test(item.filename || "");
-}
-
-/** Offer a browser download to mid; on acceptance stop and remove the browser's own copy. */
-async function moveToMid(item) {
+/**
+ * Hand a browser download to mid; on acceptance stop and remove the browser's own copy.
+ * `offer`: nobody asked for this one, so mid takes it only if the user's rules want it.
+ */
+async function moveToMid(item, offer = false) {
   const size = Math.max(item.fileSize || 0, item.totalBytes || 0);
   const result = await sendToMid({
     url: item.finalUrl || item.url,
@@ -238,7 +240,7 @@ async function moveToMid(item) {
     referrer: item.referrer || undefined,
     verify: true,
     expect_size: size > 0 ? size : undefined,
-  });
+  }, offer ? "offer" : "capture");
   if (result.ok) {
     // A small file may already have finished in the browser by now: cancelling does nothing
     // then, so its copy is removed as well (an error here just means there was no file).
@@ -251,9 +253,12 @@ async function moveToMid(item) {
   return result;
 }
 
-chrome.downloads.onDeterminingFilename.addListener((item) => {
-  chrome.storage.sync.get(SETTINGS, (settings) => {
-    if (worthMoving(item, settings)) moveToMid(item).then((result) => result.ok && flash(result));
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  chrome.storage.sync.get(SETTINGS, async (settings) => {
+    const result = settings.smart || settings.intercept ? await moveToMid(item, !settings.intercept) : { ok: false };
+    if (result.ok) flash(result);
+    else suggest(); // no name of our own: the browser proceeds normally
   });
-  // No filename suggestion from us; returning nothing lets the browser proceed normally.
+  // Hold it until then. A browser that gets no answer stops waiting by itself (about 15 s).
+  return true;
 });

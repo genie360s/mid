@@ -67,12 +67,14 @@ modernized into a premium dark aesthetic — not IDM's dated Win32 look.
 2. **New download** — primary gradient button (focuses the URL field).
 3. **LIBRARY** nav — All downloads, Downloading, Completed (with live counts).
 4. **CATEGORIES** nav — Video, Music, Documents, Programs, Compressed, Images (counts).
-5. **Footer** — "no telemetry" + version.
+5. **Footer** — "no telemetry" + version (opens What's new; says "update" when there is one).
 
 **Main pane:**
 1. **Add-URL bar** (sticky, blurred) — URL input with link icon, Detect, Download.
 2. **Detection card** — collapsible; filename, type+kind, size, resumability.
-3. **View header** — current category title + item count.
+3. **View header** — current category title + item count, and "Saving to <folder> Change".
+   A row's second line is its folder (the URL is in the tooltip); a finished row has Open + folder
+   buttons where the bar was. Long paths lose their middle, never their end (`shortDir`).
 4. **Downloads table** — fixed columns `Name | Size | Status | Speed | Progress`
    (`grid-cols-[1fr_96px_120px_110px_200px]`), newest first; empty-state when none.
 
