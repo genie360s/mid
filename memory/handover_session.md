@@ -5,6 +5,32 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
 
 ---
 
+## 2026-12-22 03:00:00 EAT — 0.1.5: everyday use (branch `everyday-use`)
+
+Owner's list: notifications, the browser competing for downloads, where files go, start with
+Windows + tray, more file types, a reel that shows the colours, and an update notice. Plan:
+`docs/superpowers/plans/2026-12-22-everyday-use.md`.
+
+- **The browser competing**: `onDeterminingFilename` returned without waiting, so the browser went
+  on to its Save dialog. It now returns `true` and answers after mid does. Measured in real Brave
+  and Chrome: no dialog and no bubble while held; an unanswered hold ends by itself after ~15 s.
+- **Rules** moved from the extension to `capture.rs`, one set for every browser.
+- **Lost clicks**: progress ticks rebuilt the list and Lucide replaced *every* icon on the page, so
+  a button pressed during a download lost its click (0 of 6 slow presses landed; now all do).
+  `render()` converts an icon once, and rebuilds wait while the pointer is down.
+- **Defaults per system** (owner asked for balance): login start only on Windows, close-to-tray on
+  Windows and macOS. Table in the README.
+- **Update check**: GitHub's latest release, once a day, off in Options. `MID_UPDATE_URL` points it
+  at a test file. `CHANGELOG.md` feeds the app, the release notes and a version gate.
+- **Verified**: gate; e2e in real Chrome and Brave on this PC; the release app sandboxed (tray,
+  hint, toast, sound, relaunch, hidden start, options, missing file, update notice). Not verified:
+  a click on a toast button (Do Not Disturb hid the banner), macOS and Linux.
+- **Testing on Windows**: e2e is skipped there because browsers find the host in the registry.
+  Point `HKCU\...\NativeMessagingHosts\ai.bsa.mid` at a sandbox manifest and put it back. Brave
+  reads the **Chromium** key, not its own. A pre-made `data/mid/ai.bsa.mid.json` that names an existing
+  exe keeps a sandboxed app from registering itself.
+- **Reel**: recipe as below, with captions drawn in the page and one timed script driving the app.
+
 ## 2026-12-20 14:10:00 EAT — YouTube: a 403 part-way through no longer fails the download
 
 Bug: a YouTube video stopped at 10 of 80 MB with `HTTP Error 403: Forbidden`. yt-dlp fetches

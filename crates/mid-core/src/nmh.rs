@@ -49,12 +49,19 @@ pub struct CaptureRequest {
 pub enum HostMessage {
     /// "Download this with mid" — from the browser capture or `mid add`.
     Capture(CaptureRequest),
+    /// The extension saw the browser start this download, and nobody asked mid for it. The
+    /// bridge turns it into a `Capture` if the user's rules want it (see
+    /// [`crate::capture::Rules`]). Its own message, not a flag on `Capture`: a mid too old to
+    /// know the rules refuses it, and the browser keeps the download.
+    Offer(CaptureRequest),
     /// Liveness check. The extension also says which browser it runs in, so the app knows the
     /// extension is installed there; the CLI leaves `browser` out.
     Ping {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         browser: Option<String>,
     },
+    /// "From now on, take this file type over" — from the extension's popup.
+    TakeType { ext: String },
     /// List all managed downloads (`mid list`).
     List,
     /// Pause a download (`mid pause <id>`).
@@ -72,6 +79,8 @@ pub enum HostMessage {
     },
     /// Ask the host to exit (`mid shutdown`).
     Shutdown,
+    /// The user started the desktop app while it is already running: show its window.
+    Show,
     /// The desktop app is starting: a daemon steps aside until the app is gone.
     Yield,
 }

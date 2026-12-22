@@ -429,11 +429,15 @@ pub fn open_extensions_page(id: &str) -> Result<&'static str> {
 /// Be the native-messaging host: read framed messages from the browser on stdin, forward each
 /// to the running mid host (the desktop app or the daemon) over loopback IPC, and write the
 /// reply to stdout. Blocking: a short-lived process the browser launches per message. A
-/// download handed over while mid is closed starts it first (see [`launch_plan`]).
+/// download handed over while mid is closed starts it first (see [`launch_plan`]); one merely
+/// offered that the user's rules leave to the browser is answered right here.
 pub fn bridge(data_dir: &Path) -> Result<()> {
     let mut info = ipc::read_info(&ipc::ipc_path(data_dir)).ok();
     let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
     nmh::serve(stdin.lock(), stdout.lock(), |msg| {
+        let Some(msg) = judged(msg, || rules(data_dir)) else {
+            return HostReply::error("left to the browser");
+        };
         let reply = reply_via(info.clone(), msg, || start_host(data_dir));
         // A host started for this message serves the next one too.
         if info.is_none() {
@@ -441,6 +445,23 @@ pub fn bridge(data_dir: &Path) -> Result<()> {
         }
         reply
     })
+}
+
+/// The user's rules, as last saved (the defaults if there is nothing readable).
+fn rules(data_dir: &Path) -> crate::capture::Rules {
+    let store = crate::store::Store::load(&crate::store::store_path(data_dir));
+    store.unwrap_or_default().settings.capture
+}
+
+/// An offered download as the capture it becomes if the user's rules want it, `None` if they
+/// do not; any other message as it is.
+fn judged(msg: HostMessage, rules: impl FnOnce() -> crate::capture::Rules) -> Option<HostMessage> {
+    match msg {
+        HostMessage::Offer(c) => rules()
+            .wants(c.filename.as_deref(), c.expect_size)
+            .then_some(HostMessage::Capture(c)),
+        msg => Some(msg),
+    }
 }
 
 /// What starts mid when a browser needs it and nothing is serving.
@@ -482,7 +503,10 @@ fn reply_via(
     msg: HostMessage,
     start: impl FnOnce() -> Option<ipc::IpcInfo>,
 ) -> HostReply {
-    if !matches!(msg, HostMessage::Capture(_) | HostMessage::Ping { .. }) {
+    if !matches!(
+        msg,
+        HostMessage::Capture(_) | HostMessage::Ping { .. } | HostMessage::TakeType { .. }
+    ) {
         return HostReply::error("not available to browser extensions");
     }
     if let Some(reply) = info.and_then(|i| ipc::send(&i, &msg).ok()) {
@@ -847,11 +871,43 @@ mod tests {
 
     #[test]
     fn the_bridge_only_carries_what_a_browser_needs() {
-        let reply = reply_via(None, HostMessage::Shutdown, || panic!("never started"));
-        assert_eq!(
-            reply,
-            HostReply::error("not available to browser extensions")
-        );
+        for msg in [HostMessage::Shutdown, HostMessage::Show, HostMessage::List] {
+            let reply = reply_via(None, msg, || panic!("never started"));
+            assert_eq!(
+                reply,
+                HostReply::error("not available to browser extensions")
+            );
+        }
+    }
+
+    /// Every browser download is offered, so a small file must be turned down by the bridge
+    /// itself: reaching the host would start mid for it. The rules are the ones on disk.
+    #[test]
+    fn an_offer_is_judged_by_the_saved_rules() {
+        let capture = |name: &str| match capture_msg() {
+            HostMessage::Capture(c) => nmh::CaptureRequest {
+                filename: Some(name.into()),
+                ..c
+            },
+            _ => unreachable!(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let taken = |name: &str| {
+            let msg = judged(HostMessage::Offer(capture(name)), || rules(dir.path()));
+            assert!(matches!(msg, None | Some(HostMessage::Capture(_))));
+            msg.is_some()
+        };
+        // Nothing saved yet: Smart.
+        assert!(taken("ubuntu.iso"));
+        assert!(!taken("poster.psd"));
+        let by_hand = HostMessage::Capture(capture("poster.psd"));
+        assert!(judged(by_hand, || panic!("no rule applies")).is_some());
+
+        let mut store = crate::store::Store::default();
+        store.settings.capture.add_type("psd");
+        store.save(&crate::store::store_path(dir.path())).unwrap();
+        assert!(taken("poster.psd"), "taught");
+        assert!(!taken("notes.txt"));
     }
 
     #[test]

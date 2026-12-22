@@ -25,8 +25,8 @@
       #status:empty { display: none; }
       .switch { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #242933; cursor: pointer; }
       .switch span { color: #868d99; margin-left: auto; }
-      #running:empty, #pictures:empty, #pictures-title:empty { display: none; }
-      #pictures-title { padding: 8px 12px 2px; color: #868d99; border-top: 1px solid #242933; }
+      #running:empty, #recent:empty, #recent-title:empty, #pictures:empty, #pictures-title:empty { display: none; }
+      #pictures-title, #recent-title { padding: 8px 12px 2px; color: #868d99; border-top: 1px solid #242933; }
       #pictures { max-height: 200px; }
       #running { border-top: 1px solid #242933; }
       footer { padding: 8px 12px; border-top: 1px solid #242933; }
@@ -35,8 +35,8 @@
   </head>
   <body>
     <header><b>mid</b><span id="count"></span><a href="options.html" target="_blank">options</a></header>
-    <label class="switch" title="When on, downloads worth a download manager (large files, archives, installers, media) move to mid automatically — only if mid is running and can fetch the same file.">
-      <input type="checkbox" id="smart" /> Smart downloads <span id="smart-state"></span>
+    <label class="switch" title="When on, mid takes over the downloads you told it to (Options in the mid app: large files, archives, installers and media unless you change it). When off, this browser keeps everything.">
+      <input type="checkbox" id="smart" /> Let mid take downloads <span id="smart-state"></span>
     </label>
     <div id="video" hidden>
       <span>Video on this page</span>
@@ -45,6 +45,8 @@
     </div>
     <ul id="items"></ul>
     <ul id="running"></ul>
+    <div id="recent-title"></div>
+    <ul id="recent"></ul>
     <div id="pictures-title"></div>
     <ul id="pictures"></ul>
     <div id="status"></div>

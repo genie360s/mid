@@ -35,6 +35,20 @@ pub struct Settings {
     pub client: ClientConfig,
     /// How finished downloads are screened for malware.
     pub safety: crate::safety::Policy,
+    /// Which browser downloads mid takes over.
+    pub capture: crate::capture::Rules,
+    /// How the desktop app tells the user about a download.
+    pub notify: crate::notify::Prefs,
+    /// Start the desktop app, in the tray, at login.
+    pub start_at_login: bool,
+    /// Closing the window leaves mid running in the tray.
+    pub close_to_tray: bool,
+    /// The user has been told, once, that closing the window does not quit mid.
+    pub tray_explained: bool,
+    /// Ask GitHub once a day whether there is a newer mid.
+    pub check_updates: bool,
+    /// The newest version the user has been notified about, so that each is announced once.
+    pub update_told: Option<String>,
 }
 
 impl Default for Settings {
@@ -47,6 +61,16 @@ impl Default for Settings {
             download_dir: None,
             client: ClientConfig::default(),
             safety: crate::safety::Policy::default(),
+            capture: Default::default(),
+            notify: Default::default(),
+            // What each system's users expect. On macOS an app asks before starting at login,
+            // and closing a window never quits it. A Linux desktop may show no tray at all,
+            // which would leave a closed mid running out of sight.
+            start_at_login: cfg!(windows),
+            close_to_tray: cfg!(any(windows, target_os = "macos")),
+            tray_explained: false,
+            check_updates: true,
+            update_told: None,
         }
     }
 }
@@ -214,6 +238,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = store_path(dir.path()); // does not exist
         assert_eq!(Store::load(&p).unwrap(), Store::default());
+    }
+
+    /// A store from 0.1.4 has none of the settings added since; it must load with its
+    /// downloads, and with this system's defaults for the rest.
+    #[test]
+    fn a_store_from_before_the_tray_loads_with_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("store.json");
+        std::fs::write(&p, br#"{"version":1,"downloads":[],"queues":[],"settings":{"max_concurrent":6,"default_connections":8,"speed_limit":0,"retries":0,"download_dir":null}}"#).unwrap();
+        let s = Store::load(&p).unwrap().settings;
+        assert_eq!(s.max_concurrent, 6);
+        assert_eq!(s.start_at_login, cfg!(windows));
+        assert_eq!(s.close_to_tray, !cfg!(target_os = "linux"));
+        assert!(!s.tray_explained);
+        assert!(s.notify.desktop && s.notify.sound == "kalimba");
+        assert_eq!(s.capture, Default::default());
     }
 
     #[test]

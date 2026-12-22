@@ -6,17 +6,18 @@ A Manifest V3 extension for Chrome, Edge, Chromium and Brave.
   toolbar icon and listed in its popup, each with a Download button.
 - **On-page button.** Hover a video or audio player and press **Download with mid**.
 - **Right-click → Download with mid** on any link, image, video or audio.
-- **Smart downloads** (switch in the popup, on by default) moves downloads worth it to mid:
-  2 MB or more, archives, installers, disk images, video, audio. **Move to mid** in the popup
-  does it by hand for a download the browser is already running. "Move every download" is in
-  the options.
+- **Takes over downloads** (switch in the popup, on by default). Each download the browser starts
+  is held before the browser asks where to save it, and offered to mid, which answers by the
+  user's rules (*Options → Browser downloads* in the app). Refused, or no mid: the browser carries
+  on. **Always take .xyz** in the popup adds a file type to those rules, **Move to mid** hands over
+  a running download, and the options page has "Move every download from this browser".
 
 | File | Role |
 |---|---|
 | `background.js` | service worker: detection (`classify`, per-tab lists), context menu, interception, the bridge to mid |
 | `content.js` | the on-page button (closed shadow root; only real user clicks count) |
 | `popup.html/js` | the toolbar popup |
-| `options.html/js` | the Smart downloads and "move every download" switches |
+| `options.html/js` | this browser's switches: let mid take downloads, move every download |
 
 ## How a download reaches mid
 
@@ -27,8 +28,8 @@ extension ── chrome.runtime.sendNativeMessage("ai.bsa.mid") ──▶ browse
 ```
 
 The native-messaging host is the `mid` binary itself (browsers start it with the extension's
-origin as the first argument, which `mid` recognises). Only "download this" and "are you
-there" cross that bridge — an extension cannot list, pause or stop downloads.
+origin as the first argument, which `mid` recognises). Only "download this", "would you
+take this", "always take this type" and "are you there" cross that bridge — an extension cannot list, pause or stop downloads.
 
 ## Install
 

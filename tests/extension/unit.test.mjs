@@ -264,44 +264,70 @@ test("the popup and the on-page button download through the worker", async () =>
 });
 
 const MB = 1024 * 1024;
-/** Fire a browser download at the worker and report whether it was offered to mid. */
-async function offered(settings, item) {
-  const { chrome, log } = loadWorker({ settings });
-  const returned = chrome.downloads.onDeterminingFilename.fire({ id: 1, url: "https://h.example/f", finalUrl: "https://h.example/f", ...item });
+/**
+ * A browser download reaches the point where it gets its name. Returns what the listener
+ * returned and how often it let the download go on (`suggest`).
+ */
+async function start(chrome, item) {
+  let released = 0;
+  const [held] = chrome.downloads.onDeterminingFilename.fire(item, (...args) => {
+    assert.deepEqual(args, [], "mid never suggests a name of its own");
+    released++;
+  });
   await settle();
-  assert.deepEqual(returned, [undefined], "the listener must not claim it will suggest a filename");
-  return log.native.length === 1;
+  return { held, released };
 }
 
-test("smart downloads (the default) moves what is worth it and leaves the rest to the browser", async () => {
-  const defaults = {}; // nothing stored: the extension's own defaults apply
-  assert.equal(await offered(defaults, { filename: "ubuntu.iso", fileSize: 4000 * MB }), true, "large file");
-  assert.equal(await offered(defaults, { filename: "tool.zip", fileSize: 40_000 }), true, "archive, whatever its size");
-  assert.equal(await offered(defaults, { filename: "Setup.EXE", fileSize: 0 }), true, "installer of unknown size");
-  assert.equal(await offered(defaults, { filename: "clip.mp4", fileSize: 900_000 }), true, "media");
-  assert.equal(await offered(defaults, { filename: "data.bin", fileSize: 0, totalBytes: 3 * MB }), true, "size known only as totalBytes");
-  assert.equal(await offered(defaults, { filename: "notes.txt", fileSize: 12_000 }), false, "small text file");
-  assert.equal(await offered(defaults, { filename: "photo.jpg", fileSize: 600_000 }), false, "ordinary image");
-  assert.equal(await offered(defaults, { filename: "invoice.pdf", fileSize: 0 }), false, "small document of unknown size");
+/** The messages mid gets when the browser starts `item` under `settings`. */
+async function offered(settings, item) {
+  const { chrome, log } = loadWorker({ settings });
+  await start(chrome, { id: 1, url: "https://h.example/f", finalUrl: "https://h.example/f", ...item });
+  return log.native.map((n) => n.message);
+}
+
+test("every download is offered with what mid needs to judge it; the rules are mid's", async () => {
+  // What is wanted is decided in crates/mid-core/src/capture.rs, from the user's settings.
+  for (const item of [{ filename: "ubuntu.iso", fileSize: 4000 * MB }, { filename: "notes.txt", totalBytes: 12_000 }]) {
+    const [message] = await offered({}, item);
+    assert.deepEqual([message.type, message.filename, message.expect_size], ["offer", item.filename, item.fileSize ?? item.totalBytes]);
+  }
+  assert.equal("expect_size" in (await offered({}, { filename: "a.zip", fileSize: -1 }))[0], false, "unknown size");
 });
 
-test("the switches: off leaves everything to the browser, 'every download' moves everything", async () => {
-  const big = { filename: "ubuntu.iso", fileSize: 4000 * MB };
+test("the switches: off leaves everything to the browser, 'every download' does not ask the rules", async () => {
   const small = { filename: "notes.txt", fileSize: 12_000 };
-  assert.equal(await offered({ smart: false }, big), false);
-  assert.equal(await offered({ smart: false }, small), false);
-  assert.equal(await offered({ smart: false, intercept: true }, small), true);
-  assert.equal(await offered({ smart: true, intercept: true }, small), true);
+  assert.deepEqual(await offered({ smart: false }, small), []);
+  for (const smart of [true, false]) {
+    const [message] = await offered({ smart, intercept: true }, small);
+    assert.equal(message.type, "capture");
+  }
+});
+
+test("a download is held while mid decides, and let go unless mid took it", async () => {
+  const item = { id: 1, url: "https://h.example/a.zip", finalUrl: "https://h.example/a.zip", filename: "a.zip" };
+  // Let go too early and the browser asks where to save a file mid is about to take.
+  assert.deepEqual(await start(loadWorker().chrome, item), { held: true, released: 0 });
+  const refusals = [{ host: { type: "error", message: "left to the browser" } }, { host: { lastError: "Native host has exited." } }, { settings: { smart: false } }];
+  for (const why of refusals) {
+    assert.deepEqual(await start(loadWorker(why).chrome, item), { held: true, released: 1 }, JSON.stringify(why));
+  }
+});
+
+test("'Always take .psd' in the popup reaches mid", async () => {
+  const { ask, log } = loadWorker();
+  assert.deepEqual(await ask({ type: "mid:take-type", ext: "psd" }), { ok: true });
+  assert.deepEqual(log.native[0].message, { type: "take_type", ext: "psd" });
+  const off = loadWorker({ host: { type: "error", message: "mid is not running" } });
+  assert.deepEqual(await off.ask({ type: "mid:take-type", ext: "psd" }), { ok: false, error: "mid is not running" });
 });
 
 const download = { id: 7, url: "https://a.example/redirect", finalUrl: "https://cdn.example/setup.zip", filename: "setup.zip", referrer: "https://a.example/", fileSize: 5 * MB };
 
 test("a moved download asks mid to verify it, then is cancelled, removed and erased in the browser", async () => {
   const { chrome, log } = loadWorker();
-  chrome.downloads.onDeterminingFilename.fire(download);
-  await settle();
+  await start(chrome, download);
   assert.deepEqual(log.native[0].message, {
-    type: "capture", url: "https://cdn.example/setup.zip", filename: "setup.zip", referrer: "https://a.example/",
+    type: "offer", url: "https://cdn.example/setup.zip", filename: "setup.zip", referrer: "https://a.example/",
     verify: true, expect_size: 5 * MB,
   });
   assert.deepEqual(log.cancelled, [7]);
@@ -318,15 +344,14 @@ test("a download is never cancelled unless mid accepted it", async () => {
   ];
   for (const host of failures) {
     const { chrome, log } = loadWorker({ host });
-    chrome.downloads.onDeterminingFilename.fire(download);
-    await settle();
+    await start(chrome, download);
     assert.equal(log.native.length, 1);
     assert.deepEqual([log.cancelled, log.removed, log.erased], [[], [], []], `touched although the host said ${JSON.stringify(host)}`);
   }
   // A blob: download exists only inside the browser; mid could never fetch it.
   const { chrome, log } = loadWorker({ settings: { intercept: true } });
-  chrome.downloads.onDeterminingFilename.fire({ id: 9, url: "blob:https://x/1", finalUrl: "blob:https://x/1", filename: "export.csv" });
-  await settle();
+  const blob = await start(chrome, { id: 9, url: "blob:https://x/1", finalUrl: "blob:https://x/1", filename: "export.csv" });
+  assert.equal(blob.released, 1);
   assert.deepEqual([log.native, log.cancelled], [[], []]);
 });
 

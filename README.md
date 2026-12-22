@@ -11,9 +11,9 @@ Rust engine · desktop app · CLI + background daemon · Chrome & Edge extension
 [![CI](https://github.com/genie360s/mid/actions/workflows/ci.yml/badge.svg)](https://github.com/genie360s/mid/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](./LICENSE)
 
-<a href="./docs/reel.mp4"><img src="./docs/reel.gif" alt="mid downloading four files at once, one disguised executable ending up quarantined, then the app switching between its three colours" width="800"></a>
+<a href="./docs/reel.mp4"><img src="./docs/reel.gif" alt="mid downloading several files while the whole app changes colour from Macheo orange to Jacaranda violet to Waridi rose, then the notification options, finished files with an Open button, and a disguised executable held in quarantine" width="800"></a>
 
-<sub>27-second reel recorded from the real app (0.1.4) and CLI · <a href="./docs/reel.mp4">full-quality MP4 (390 KB)</a></sub>
+<sub>Three colours to choose from: Macheo, Jacaranda, Waridi · 31-second reel of the real app (0.1.5) · <a href="./docs/reel.mp4">full-quality MP4 (690 KB)</a></sub>
 
 </div>
 
@@ -42,7 +42,7 @@ git clone https://github.com/genie360s/mid && cd mid
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1        # Windows
 ```
 
-The installer detects your platform, **runs every check** (format, lint, 150+ tests, extension
+The installer detects your platform, **runs every check** (format, lint, 190+ tests, extension
 tests, UI build), builds an optimized `mid`, installs it (`~/.local/bin`, or
 `%LOCALAPPDATA%\mid\bin`), and registers it with the browsers it finds.
 
@@ -71,9 +71,21 @@ Requires Rust (stable) and, for the UI and extension tests, Node 20+.
   verification**, **FTP** (PASV, `REST` resume), an **HLS/DASH grabber**, and a page
   **spider** ("download all links").
 - **Never overwrites your files** — a second `report.pdf` becomes `report (1).pdf`.
+- **You know where a file is** — each download shows the folder it is going to; when it is done,
+  *Open* and *Show in folder* are on its row. Change the folder for all downloads at the top of
+  the list, or for one in *Add URL*.
+- **Tells you when it is done, your way** — any mix of a desktop notification (with *Open file*
+  and *Show in folder* on Windows), one of four sounds, a flashing taskbar button (a Dock bounce
+  on macOS), or the window coming to the front, plus progress on the taskbar button. Set it in
+  *Options* and press *Try it*.
+- **Always there** — closing the window leaves mid by the clock, and on Windows it starts when
+  you log in. Both are switches in *Options*; see [the defaults per system](#on-windows-macos-and-linux).
+- **Says what is new** — mid tells you when a newer version is out and what is in it
+  ([CHANGELOG](./CHANGELOG.md)); you decide when to download it.
 - **Background mode** — `mid daemon` serves the browser extension and CLI with no window.
 - **Your colour** — Macheo (sunrise, the default), Jacaranda or Waridi, in *Options → Colour*.
-- **No telemetry.** mid talks only to the servers you download from.
+- **No telemetry.** mid talks to the servers you download from and, once a day, asks GitHub for
+  the number of the latest version. That request says nothing about you; *Options* switches it off.
 
 ## Safety: quarantine until you accept
 
@@ -143,6 +155,17 @@ The daemon and the desktop app share one download list and never run at once: op
 makes the daemon step aside, and it takes over again when the app quits. Downloads that were
 in flight at a handover — or at a reboot — resume by themselves.
 
+### On Windows, macOS and Linux
+
+mid follows what people expect on each system. Everything here can be changed in *Options*.
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Starts when you log in | on | off | off |
+| Closing the window keeps mid running | on, icon by the clock | on, icon in the menu bar | off: some desktops show no tray icons |
+| Attention when a file is done | taskbar button flashes | Dock icon bounces | taskbar entry flashes, where supported |
+| Notification buttons | *Open file*, *Show in folder* | none | none |
+
 ## Browser extension (Chrome, Edge, Chromium, Brave)
 
 1. Nothing to do if you use the desktop app: it registers itself with your browsers every time
@@ -161,12 +184,15 @@ in flight at a handover — or at a reboot — resume by themselves.
    a count; click it for the list — it also lists the large pictures the page is showing. Or
    hover a player or a large picture and press **Download with mid**. Right-click →
    **Download with mid** works on any link.
-4. **Smart downloads** (a switch in the popup, on by default): downloads worth a download
-   manager — 2 MB or more, archives, installers, disk images, video, audio — move from the
-   browser to mid automatically; small files stay in the browser. A download the browser is
-   already running can be moved by hand with **Move to mid**. mid first checks it can fetch
-   the very same file; if it cannot (a file behind your login) the browser keeps the
-   download. If mid is closed, handing it a download starts it.
+4. **Downloads the browser starts** go to mid when they are worth a download manager: 2 MB or
+   more, archives, installers, disk images, video, audio. The browser holds each download while
+   mid decides, so it does not ask where to save a file mid is taking. Small files stay in the
+   browser, and so does anything mid cannot fetch itself (a file behind your login).
+   - **Choose what mid takes** in the app, *Options → Browser downloads*: this Smart choice, every
+     download, or only the file types you list.
+   - **mid missed one?** Click the toolbar icon and press **Always take .xyz** next to it.
+     **Move to mid** hands over a download the browser is already running.
+   - If mid is closed, handing it a download starts it.
 
 To notice media the extension has to see the responses of every page you visit, so it asks
 for access to all sites; it looks at headers only. When you download something it tells mid —
@@ -247,6 +273,7 @@ extension/        Chrome/Edge MV3 extension
 tests/extension   extension unit + real-browser tests
 scripts/          install.sh, install.ps1, bench.sh, version.mjs
 VERSION           the one place the version number is written
+CHANGELOG.md      what is new in each version; the app and the releases show it
 memory/           living documentation — start with memory/session_start.md
 ```
 
@@ -258,13 +285,17 @@ Contributors and coding agents: read [`AGENTS.md`](./AGENTS.md) first.
 manifests and lockfiles, `package.json`, and the extension manifest; the desktop app and the UI
 label pick it up at build time. The install scripts and CI fail if any file disagrees.
 
+Write what is new for users in `CHANGELOG.md` first: the check fails without a section for the
+version, the release uses it as its notes, and the app shows it under *What's new*.
+
 ```bash
 node scripts/version.mjs 0.2.0     # set the new version everywhere
 git commit -am "mid 0.2.0" && git tag v0.2.0 && git push --follow-tags
 ```
 
 Pushing the tag builds the CLI and the desktop installers for Linux, macOS and Windows and
-attaches them to a draft GitHub release. The installers are not code-signed yet, so macOS and
+attaches them to a draft GitHub release. Publishing the draft is what makes running copies of mid
+(0.1.5 and later) tell people about it. The installers are not code-signed yet, so macOS and
 Windows will warn on first launch.
 
 ## Provenance

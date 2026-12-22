@@ -621,3 +621,49 @@ async fn a_second_host_on_the_same_data_is_refused_until_the_first_closes() {
     first.close().await;
     Host::open(data.path(), out.path().to_path_buf(), false).expect("free once the first closed");
 }
+
+/// The extension's popup teaches mid a file type; it joins the user's rules, on disk, where the
+/// browser bridge reads them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_type_added_from_the_browser_is_kept() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, info) = open(data.path(), out.path());
+    let take = |ext: &str| HostMessage::TakeType { ext: ext.into() };
+    assert!(matches!(
+        send(&info, take(".PSD")).await,
+        HostReply::Ok { .. }
+    ));
+    assert!(matches!(
+        send(&info, take("../evil")).await,
+        HostReply::Error { .. }
+    ));
+    assert_eq!(host.settings.lock().unwrap().capture.types, ["psd"]);
+    let stored = mid_core::store::Store::load(&mid_core::store::store_path(data.path())).unwrap();
+    assert_eq!(stored.settings.capture.types, ["psd"]);
+    host.close().await;
+}
+
+/// A second launch of the app asks the running one to show itself; a daemon has no window.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_launch_shows_the_running_app() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let app = Host::open(data.path(), out.path().to_path_buf(), false).unwrap();
+    app.serve_ipc().unwrap();
+    let info = ipc::read_info(&ipc::ipc_path(data.path())).unwrap();
+    // The request may arrive before anyone waits for it; it must not be lost.
+    assert!(matches!(
+        send(&info, HostMessage::Show).await,
+        HostReply::Ok { .. }
+    ));
+    tokio::time::timeout(Duration::from_secs(2), app.show_requested())
+        .await
+        .expect("the app was asked to show its window");
+    app.close().await;
+
+    let (daemon, info) = open(data.path(), out.path());
+    assert!(matches!(
+        send(&info, HostMessage::Show).await,
+        HostReply::Error { .. }
+    ));
+    daemon.close().await;
+}

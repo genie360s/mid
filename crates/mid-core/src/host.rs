@@ -21,7 +21,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 
 /// Why a host was asked to stop serving.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +75,8 @@ pub struct Host {
     /// Set when closing is complete: the IPC thread stops answering.
     closing: AtomicBool,
     stop: watch::Sender<Option<Stop>>,
+    /// Signalled when a second launch asks this app to show its window.
+    show: Notify,
     ipc: Mutex<Option<IpcInfo>>,
     /// For the one request that has to wait on the network (a verified capture).
     runtime: tokio::runtime::Handle,
@@ -163,6 +165,7 @@ impl Host {
             frozen: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             stop: watch::channel(None).0,
+            show: Notify::new(),
             ipc: Mutex::new(None),
             runtime: tokio::runtime::Handle::current(),
             lock: Mutex::new(Some(lock)),
@@ -274,7 +277,8 @@ impl Host {
     /// Replace the settings. Speed limit, retries and the safety policy apply immediately.
     // ponytail: tokio's Semaphore cannot shrink, so `max_concurrent` applies on the next start;
     // rebuild the manager's semaphore if live tuning is ever needed.
-    pub fn apply_settings(&self, settings: Settings) {
+    pub fn apply_settings(&self, mut settings: Settings) {
+        settings.capture = settings.capture.cleaned();
         self.limiter.set_rate(settings.speed_limit);
         self.manager.set_retries(settings.retries);
         self.manager.set_safety(settings.safety.clone());
@@ -402,6 +406,16 @@ impl Host {
                 }
                 self.capture(req)
             }
+            // The browser bridge has already judged these; none reach the host.
+            HostMessage::Offer(_) => HostReply::error("left to the browser"),
+            HostMessage::TakeType { ext } => {
+                let added = self.settings.lock().unwrap().capture.add_type(&ext);
+                done(
+                    added.is_some(),
+                    "mid takes these from now on",
+                    "that is not a file type".into(),
+                )
+            }
             HostMessage::List => HostReply::Downloads {
                 downloads: self.manager.list(),
             },
@@ -428,6 +442,11 @@ impl Host {
                 self.stop.send_replace(Some(Stop::Shutdown));
                 HostReply::ok("shutting down")
             }
+            HostMessage::Show if !self.yields => {
+                self.show.notify_one();
+                HostReply::ok("showing")
+            }
+            HostMessage::Show => HostReply::error("mid is running without a window"),
             HostMessage::Yield if self.yields => {
                 self.stop.send_replace(Some(Stop::Yield));
                 HostReply::ok("yielding")
@@ -447,6 +466,11 @@ impl Host {
                 return Stop::Shutdown;
             }
         }
+    }
+
+    /// Resolves each time a second launch of the app asks this one to show its window.
+    pub async fn show_requested(&self) {
+        self.show.notified().await;
     }
 
     /// Bind the loopback IPC endpoint, publish it in `<data-dir>/mid/ipc.json`, and serve
@@ -481,6 +505,13 @@ impl Host {
             }
         });
         Ok(())
+    }
+
+    /// For a second launch of the desktop app: ask the running one to show its window.
+    pub fn show_running(data_dir: &Path) {
+        if let Ok(info) = ipc::read_info(&ipc::ipc_path(data_dir)) {
+            let _ = ipc::send(&info, &HostMessage::Show);
+        }
     }
 
     /// For the desktop app, before [`open`](Self::open): ask a daemon serving `data_dir` to

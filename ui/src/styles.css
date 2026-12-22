@@ -119,6 +119,51 @@ body {
     @apply bg-mid-elevated border border-mid-border rounded-lg px-3 py-2 text-sm text-mid-text outline-none focus:border-mid-accent/70 focus:ring-1 focus:ring-mid-accent/30 select-text;
   }
 
+  .field > label {
+    @apply text-mid-muted;
+  }
+
+  /* Options: a heading over a group, and a checkbox with its text */
+  .group-title {
+    @apply pt-3 mt-1 border-t border-mid-border text-xs font-medium text-mid-text;
+  }
+  .check {
+    @apply flex items-start gap-2 text-xs text-mid-text;
+  }
+  .check input {
+    @apply mt-0.5 shrink-0;
+    accent-color: rgb(var(--mid-accent));
+  }
+  .check em {
+    @apply not-italic text-mid-muted;
+  }
+
+  /* What's new */
+  .news h2 {
+    @apply text-sm font-semibold text-mid-text mt-4 first:mt-0;
+  }
+  .news p,
+  .news li {
+    @apply text-xs leading-relaxed text-mid-muted;
+  }
+  .news p {
+    @apply mt-3;
+  }
+  .news ul {
+    @apply mt-1 list-disc pl-4 space-y-1;
+  }
+  .news strong {
+    @apply font-medium text-mid-text;
+  }
+  .news em {
+    @apply not-italic text-mid-text;
+  }
+
+  /* A small icon button inside a row */
+  .row-btn {
+    @apply grid place-items-center w-7 h-7 rounded-md border border-mid-border bg-mid-elevated text-mid-muted hover:border-mid-accent/60 hover:text-mid-text transition;
+  }
+
   /* Buttons */
   .btn-primary {
     @apply flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium text-mid-bg bg-gradient-to-br from-mid-accent to-mid-accent2 hover:brightness-110 transition shadow-premium;

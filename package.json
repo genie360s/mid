@@ -1,6 +1,6 @@
 {
   "name": "mid",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "mid — a fast, segmented download manager (Tauri + Rust)",
   "license": "MIT",
   "type": "module",

@@ -206,6 +206,15 @@ try {
   assert.ok(!existsSync(join(out, "note.txt")), "a small text file is left to the browser");
   console.log("ok  smart downloads → the archive moved to mid, the small file stayed in the browser");
 
+  // 7c. "Always take .psd" in the popup: from the next download on, mid takes that type too.
+  await send("Target.createTarget", { url: `${base}/files/first.psd` });
+  await until("the browser to keep first.psd", () => existsSync(join(browserDownloads, "first.psd")));
+  assert.deepEqual(await inWorker(`askMid({ type: "take_type", ext: "psd" })`), { ok: true });
+  await send("Target.createTarget", { url: `${base}/files/second.psd` });
+  await until("mid to take over second.psd", () => existsSync(join(out, "second.psd")));
+  assert.ok(!existsSync(join(out, "first.psd")) && !existsSync(join(browserDownloads, "second.psd")));
+  console.log("ok  a file type added from the popup → mid takes the next one");
+
   // 8. "Move every download": a file Smart downloads would skip is taken over too.
   await inWorker(`chrome.storage.sync.set({ intercept: true })`);
   await send("Target.createTarget", { url: `${base}/files/auto.bin` });

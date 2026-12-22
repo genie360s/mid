@@ -19,4 +19,7 @@
   Pop $0
   nsExec::Exec '"$INSTDIR\bin\mid.exe" path uninstall'
   Pop $0
+  ; "Start mid when Windows starts" (crates/mid-core/src/autostart.rs). The app writes it again
+  ; the next time it runs, so an upgrade keeps it.
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "mid"
 !macroend
