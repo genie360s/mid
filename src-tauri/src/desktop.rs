@@ -128,6 +128,13 @@ pub fn sync_autostart(settings: &Settings) {
     let (Ok(exe), Some(config)) = (std::env::current_exe(), dirs::config_dir()) else {
         return;
     };
+    let from_env = |name| std::env::var_os(name).map(std::path::PathBuf::from);
+    let lasting = mid_core::autostart::lasting_exe(&exe, from_env("APPIMAGE"), from_env("APPDIR"));
+    if settings.start_at_login && lasting.is_none() {
+        tracing::warn!(target: "mid_app", exe = %exe.display(), "not starting at login: this copy of mid is in a temporary folder");
+        return;
+    }
+    let exe = lasting.unwrap_or(exe);
     if let Err(e) = mid_core::autostart::set(settings.start_at_login, &exe, &config) {
         tracing::warn!(target: "mid_app", error = %e, "could not change start at login");
     }

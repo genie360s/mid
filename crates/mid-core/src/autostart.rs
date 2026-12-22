@@ -2,12 +2,32 @@
 //! no admin rights. (`mid service install` does the same for the windowless daemon.)
 
 use crate::error::Result;
-use std::path::Path;
-#[cfg(not(windows))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The argument that makes the app start in the tray, with no window.
 pub const HIDDEN: &str = "--hidden";
+
+/// The path that will still be mid at the next login, or `None` if this copy will not last.
+/// A Linux AppImage runs from a folder mounted under /tmp and names its real file in `$APPIMAGE`
+/// (`appdir` is that folder, `$APPDIR`); macOS runs a freshly downloaded app from a temporary
+/// "translocated" copy. A login entry pointing there would break, or run whatever another user
+/// puts at that path later.
+pub fn lasting_exe(
+    exe: &Path,
+    appimage: Option<PathBuf>,
+    appdir: Option<PathBuf>,
+) -> Option<PathBuf> {
+    // The variables are inherited, so they may describe another AppImage that started mid.
+    let ours = appdir.is_some_and(|dir| !dir.as_os_str().is_empty() && exe.starts_with(dir));
+    let lasting = appimage
+        .filter(|_| ours)
+        .unwrap_or_else(|| exe.to_path_buf());
+    let temporary = lasting.starts_with(std::env::temp_dir())
+        || lasting.starts_with("/tmp")
+        || lasting.starts_with("/var/tmp")
+        || lasting.iter().any(|part| part == "AppTranslocation");
+    (lasting.has_root() && !temporary).then_some(lasting)
+}
 
 /// Windows: `HKCU\<RUN_KEY>\mid`. The uninstaller (`src-tauri/windows/hooks.nsh`) deletes it.
 #[cfg(windows)]
@@ -107,6 +127,27 @@ fn entry(exe: &Path, config_dir: &Path) -> (PathBuf, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_login_entry_never_points_at_a_temporary_copy() {
+        let mounted = "/tmp/.mount_midAb12/usr/bin/mid-app";
+        let lasting = |exe: &str, image: Option<&str>, dir: Option<&str>| {
+            lasting_exe(Path::new(exe), image.map(Into::into), dir.map(Into::into))
+        };
+        let dir = Some("/tmp/.mount_midAb12");
+        let image = Some("/home/a/mid.AppImage");
+        assert_eq!(lasting(mounted, image, dir), image.map(PathBuf::from));
+        assert_eq!(lasting(mounted, None, None), None);
+        assert_eq!(lasting(mounted, Some("/tmp/mid.AppImage"), dir), None);
+        assert_eq!(lasting(mounted, Some("mid.AppImage"), dir), None);
+        let moved = "/private/var/folders/x/d/AppTranslocation/1/d/mid.app/Contents/MacOS/mid-app";
+        assert_eq!(lasting(moved, None, None), None);
+        // Installed normally, even when another AppImage (a terminal, say) started it.
+        let installed = "/usr/bin/mid-app";
+        for (image, dir) in [(None, None), (image, dir), (image, Some(""))] {
+            assert_eq!(lasting(installed, image, dir), Some(installed.into()));
+        }
+    }
 
     #[cfg(windows)]
     #[test]

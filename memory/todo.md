@@ -89,6 +89,9 @@ Roadmap and status for **mid**. `[x]` done & verified, `[~]` in progress, `[ ]` 
 - [x] Tray icon / close-to-background for the desktop app (0.1.5)
 - [ ] Watch 0.1.5 on a real Mac and a real Ubuntu: tray, Dock bounce, notifications, login entry
       (CI compiles and lints them; nobody has seen them run). Alex has a Mac.
+- [ ] Browser registration (`main.rs`, `register_if_missing`) saves `current_exe`, which inside an
+      AppImage is a temporary mount. Use `autostart::lasting_exe` there too, and try an AppImage as
+      the native-messaging host on a real Linux machine
 - [ ] Buttons on macOS and Linux notifications (`ponytail:` note in `desktop.rs`)
 - [ ] `--mid-faint` text is 2.9:1 on the background; WCAG AA wants 4.5:1. Used for column heads and hints
 - [ ] Schedule firing loop (queues are a data model only)
