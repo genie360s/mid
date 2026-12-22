@@ -22,11 +22,27 @@ pub fn lasting_exe(
     let lasting = appimage
         .filter(|_| ours)
         .unwrap_or_else(|| exe.to_path_buf());
-    let temporary = lasting.starts_with(std::env::temp_dir())
-        || lasting.starts_with("/tmp")
-        || lasting.starts_with("/var/tmp")
-        || lasting.iter().any(|part| part == "AppTranslocation");
+    let temporary = is_temporary(&lasting);
     (lasting.has_root() && !temporary).then_some(lasting)
+}
+
+/// Compares the path as written and with links resolved: one folder can have two names (macOS's
+/// /tmp is a link to /private/tmp).
+fn is_temporary(path: &Path) -> bool {
+    let both = |p: PathBuf| [p.canonicalize().unwrap_or_else(|_| p.clone()), p];
+    let roots = [
+        std::env::temp_dir(),
+        "/tmp".into(),
+        "/var/tmp".into(),
+        "/private/tmp".into(),
+        "/private/var/tmp".into(),
+    ]
+    .map(both)
+    .concat();
+    both(path.to_path_buf()).iter().any(|path| {
+        roots.iter().any(|root| path.starts_with(root))
+            || path.iter().any(|part| part == "AppTranslocation")
+    })
 }
 
 /// Windows: `HKCU\<RUN_KEY>\mid`. The uninstaller (`src-tauri/windows/hooks.nsh`) deletes it.
@@ -142,11 +158,32 @@ mod tests {
         assert_eq!(lasting(mounted, Some("mid.AppImage"), dir), None);
         let moved = "/private/var/folders/x/d/AppTranslocation/1/d/mid.app/Contents/MacOS/mid-app";
         assert_eq!(lasting(moved, None, None), None);
+        for other_name in ["/private/tmp/mid-app", "/private/var/tmp/mid-app"] {
+            assert_eq!(lasting(other_name, None, None), None);
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let resolved = temp.path().canonicalize().unwrap().join("mid-app");
+        assert_eq!(lasting_exe(&resolved, None, None), None);
         // Installed normally, even when another AppImage (a terminal, say) started it.
         let installed = "/usr/bin/mid-app";
         for (image, dir) in [(None, None), (image, dir), (image, Some(""))] {
             assert_eq!(lasting(installed, image, dir), Some(installed.into()));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_hide_a_temporary_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("mid-app");
+        std::fs::write(&exe, "").unwrap();
+        // Outside the temporary folders: the crate's own directory.
+        let link = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!(".test-link-{}", std::process::id()));
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        let hidden = is_temporary(&link);
+        std::fs::remove_file(&link).unwrap();
+        assert!(hidden);
     }
 
     #[cfg(windows)]
