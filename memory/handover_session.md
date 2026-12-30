@@ -18,6 +18,17 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
   429 fails in ~30 s: round 1's last worker backs off, then one more round of one).
 - Owner's scope: fix issues that are not Windows-only. Left: #7 (Defender relative path) and #9
   (`reg.exe`), both Windows-only.
+- **README reel re-recorded for 0.1.7 on macOS** (`docs/reel.mp4` 33 s / 400 KB, `reel.gif`).
+  Recipe (WKWebView has no CDP, so the real app is driven from outside): run the installed app
+  with `MID_DATA_DIR=<tmp>` and a seeded store (`download_dir=/Users/Shared/Demo/Downloads`: a
+  path under the home folder shows the username), size the window with System Events, click with
+  a 15-line Swift CGEvent tool (System Events `click at` fails on web content, -25208), feed it
+  with `mid add` against a local Range server throttled per connection, record with
+  `screencapture -v -V 24 -R x,y,w,h` (starts ~0.45 s after it is launched: time captions from the
+  frames, not from the script), cards and caption pills as HTML screenshots (Playwright; add
+  `<meta charset="utf-8">` or "·" breaks), composed with ffmpeg `overlay` (no `drawtext` in this
+  build). The colour choice lives in the shared WebKit localStorage (`mid.accent`): end on the
+  owner's choice, Cyan.
 
 ## 2026-12-30 18:00:00 EAT — 0.1.6: speed of probing and video downloads; review of 0.1.3–0.1.5
 

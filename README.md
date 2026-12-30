@@ -11,9 +11,9 @@ Rust engine · desktop app · CLI + background daemon · Chrome & Edge extension
 [![CI](https://github.com/genie360s/mid/actions/workflows/ci.yml/badge.svg)](https://github.com/genie360s/mid/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](./LICENSE)
 
-<a href="./docs/reel.mp4"><img src="./docs/reel.gif" alt="mid downloading several files while the whole app changes colour from Macheo orange to Jacaranda violet to Waridi rose, then the notification options, finished files with an Open button, and a disguised executable held in quarantine" width="800"></a>
+<a href="./docs/reel.mp4"><img src="./docs/reel.gif" alt="mid on macOS downloading four files over many connections, the whole app changing colour from Macheo orange to Jacaranda violet, Waridi rose and Cyan, the new switch for the menu bar icon, finished files with an Open button, and a disguised executable held in quarantine" width="800"></a>
 
-<sub>Four colours to choose from: Macheo, Jacaranda, Waridi, Cyan · 31-second reel of the real app (0.1.5) · <a href="./docs/reel.mp4">full-quality MP4 (690 KB)</a></sub>
+<sub>Four colours to choose from: Macheo, Jacaranda, Waridi, Cyan · 33-second reel of the real app (0.1.7, macOS) · <a href="./docs/reel.mp4">full-quality MP4 (400 KB)</a></sub>
 
 </div>
 
