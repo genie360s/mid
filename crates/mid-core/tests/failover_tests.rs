@@ -151,3 +151,124 @@ async fn segment_failover_reassembles_byte_exact() {
         "expected a per-segment failover retry to fire; log was: {log}"
     );
 }
+
+/// Serves `body` by byte range, at most `limit` transfers at a time ("429 Too Many Requests"
+/// beyond that, counted in the returned counter), each sent slowly in small pieces so transfers
+/// overlap. A range starting at byte 0 is cut off before any data the first `drops` times.
+fn start_strict_server(
+    body: Arc<Vec<u8>>,
+    limit: usize,
+    drops: usize,
+) -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::AtomicUsize;
+    let refusals = Arc::new(AtomicUsize::new(0));
+    let counter = refusals.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (active, dropped) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let (body, active, dropped) = (body.clone(), active.clone(), dropped.clone());
+            let refusals = refusals.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut range = (0u64, body.len() as u64 - 1);
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    if let Some(spec) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        let (s, e) = spec.trim().split_once('-').unwrap();
+                        range = (s.parse().unwrap(), e.parse().unwrap());
+                    }
+                    line.clear();
+                }
+                if range.0 == 0 && dropped.fetch_add(1, Ordering::SeqCst) < drops {
+                    return; // the connection drops before any data
+                }
+                if active.fetch_add(1, Ordering::SeqCst) >= limit {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    refusals.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
+                let (start, end) = range;
+                let slice = &body[start as usize..=end as usize];
+                let _ = write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len(), slice.len());
+                for piece in slice.chunks(64 * 1024) {
+                    std::thread::sleep(std::time::Duration::from_millis(120)); // ~0.5 MB/s
+                    if stream.write_all(piece).is_err() {
+                        break;
+                    }
+                }
+                active.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+    (addr, counter)
+}
+
+async fn fetch_from(
+    addr: std::net::SocketAddr,
+    body: &[u8],
+    connections: u32,
+) -> mid_core::Result<Vec<u8>> {
+    let info = ResourceInfo {
+        final_url: format!("http://{addr}/file.bin"),
+        filename: "file.bin".to_string(),
+        content_type: None,
+        size: Some(body.len() as u64),
+        resumable: true,
+        kind: ResourceKind::File,
+        validator: None,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let opts = DownloadOptions {
+        connections,
+        output_dir: dir.path().to_path_buf(),
+        overwrite: true,
+        ..Default::default()
+    };
+    let dest = Downloader::new()?
+        .download_info_controlled(&info, &opts, None, None)
+        .await?;
+    Ok(std::fs::read(dest).unwrap())
+}
+
+/// Issue #6: a server that allows 4 connections, asked for 8, used to fail at 99% (the refused
+/// connections' last pieces were stranded). Now the extra connections step aside at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_allowing_fewer_connections_still_completes_in_one_go() {
+    let body = Arc::new(make_body(8 * 1024 * 1024));
+    let (addr, refusals) = start_strict_server(body.clone(), 4, 0);
+    let got = fetch_from(addr, &body, 8)
+        .await
+        .expect("completes in one run");
+    assert!(got == *body, "byte-exact");
+    // The four extra connections are refused about once each; before, they kept asking (and
+    // being refused) for as long as the others were busy, then stranded their last pieces.
+    let refused = refusals.load(Ordering::SeqCst);
+    assert!(refused < 8, "refused {refused} times");
+}
+
+/// A connection that keeps dropping until it runs out of retries hands its range to the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_range_whose_connection_gives_up_is_finished_by_the_others() {
+    let body = Arc::new(make_body(4 * 1024 * 1024));
+    let (addr, _) = start_strict_server(body.clone(), usize::MAX, 5); // one more than its 4 retries
+    let got = fetch_from(addr, &body, 4)
+        .await
+        .expect("completes in one run");
+    assert!(got == *body, "byte-exact");
+}
+
+/// A server that refuses every range still fails, and in bounded time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_refusing_everything_still_fails() {
+    let body = Arc::new(make_body(4 * 1024 * 1024));
+    let (addr, _) = start_strict_server(body.clone(), 0, 0);
+    let started = std::time::Instant::now();
+    let err = fetch_from(addr, &body, 4).await.unwrap_err();
+    assert!(err.to_string().contains("429"), "{err}");
+    // Not at once: the last connection waits and asks again before mid gives up.
+    let took = started.elapsed();
+    assert!(took.as_secs() >= 1 && took.as_secs() < 40, "{took:?}");
+}

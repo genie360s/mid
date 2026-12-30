@@ -5,6 +5,20 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
 
 ---
 
+## 2026-12-30 19:30:00 EAT — 0.1.7: issue #6 (429 at 99%); 0.1.6 released
+
+- Released **v0.1.6** (tag on e231e5a, draft from `release.yml`, published Latest). 0.1.6 also
+  gained Cyan (fourth palette, the owner's original `#5eead4`) and `Settings::tray_icon` (menu
+  bar icon off: macOS keeps running from the Dock; Windows/Linux close quits). Verified on the Mac
+  by menu bar screenshots on/off, close → still serving, `open -a` → window back.
+- **#6**: segment workers now run in rounds (`run_round`). A worker that gives up on a transient
+  error hands its slot back (`taken = false`) and retires; a 429 while others are alive retires
+  at once; rounds repeat with fewer workers while they make progress. Tests in
+  `failover_tests.rs` (strict server: 4-of-8 refused 12× before / <8 now; range-0 drop; always
+  429 fails in ~30 s: round 1's last worker backs off, then one more round of one).
+- Owner's scope: fix issues that are not Windows-only. Left: #7 (Defender relative path) and #9
+  (`reg.exe`), both Windows-only.
+
 ## 2026-12-30 18:00:00 EAT — 0.1.6: speed of probing and video downloads; review of 0.1.3–0.1.5
 
 Owner asked: take in the 0.1.3–0.1.5 work, make it better, and speed up probing and downloading.

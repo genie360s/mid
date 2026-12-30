@@ -22,7 +22,7 @@ use crate::segment::{self, Segment};
 use crate::site::{self, Quality};
 use futures_util::StreamExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
@@ -513,8 +513,11 @@ impl Downloader {
         ));
 
         // Background saver + progress ticker.
+        // Connections in use now: fewer once a server has refused some.
+        let in_use = Arc::new(AtomicU32::new(connections.max(1)));
         let saver = {
             let registry = registry.clone();
+            let in_use = in_use.clone();
             let info = info.clone();
             let state_path = state_path.to_path_buf();
             let progress = progress.clone();
@@ -528,7 +531,7 @@ impl Downloader {
                         cb(Progress {
                             downloaded: done,
                             total: Some(size),
-                            connections,
+                            connections: in_use.load(Ordering::Relaxed),
                         });
                     }
                     let st = DownloadState::new(&info, size, snapshot);
@@ -537,45 +540,38 @@ impl Downloader {
             })
         };
 
-        // A fixed pool of workers, each looping: claim or steal a slot, then download it.
-        let mut workers = Vec::new();
-        for _ in 0..connections.max(1) {
-            let client = self.client.clone();
-            let url = info.final_url.clone();
-            let part = part.to_path_buf();
-            let registry = registry.clone();
-            let control = control.clone();
-            let limiter = self.limiter.clone();
-            workers.push(tokio::spawn(async move {
-                loop {
-                    if control.as_ref().is_some_and(|c| c.is_cancelled()) {
-                        return Ok(());
-                    }
-                    let slot = match claim_or_steal(&registry) {
-                        Some(s) => s,
-                        None => return Ok(()),
-                    };
-                    download_slot(
-                        &client,
-                        &url,
-                        &slot,
-                        &part,
-                        control.as_deref(),
-                        limiter.as_deref(),
-                    )
-                    .await?;
+        // Rounds of workers, each looping: claim or steal a slot, then download it. A worker
+        // the server keeps refusing (or whose connection keeps dropping) hands its slot back and
+        // retires, so the others take it whole and mid settles at the connections the server
+        // allows. Slots the survivors could not reach in time go to another, smaller round;
+        // only a round that gets nothing fails.
+        let done_now = || {
+            let reg = registry.lock().unwrap();
+            reg.iter().map(|s| s.done().min(s.len())).sum::<u64>()
+        };
+        let mut pool = connections.max(1);
+        let result = loop {
+            let before = done_now();
+            in_use.store(pool, Ordering::Relaxed);
+            let outcome = self.run_round(info, part, &registry, pool, &control).await;
+            let cancelled = control.as_ref().is_some_and(|c| c.is_cancelled());
+            match outcome {
+                Err(e) => break Err(e),
+                Ok(_) if cancelled || done_now() >= size => break Ok(()),
+                // Each further round must fetch something or have fewer connections, so this
+                // ends: nothing fetched and nothing to shrink is final, failing with what the
+                // server said (or, below, as incomplete).
+                Ok(mut refused) if done_now() == before && (pool == 1 || refused.is_empty()) => {
+                    break refused.pop().map_or(Ok(()), Err)
                 }
-            }));
-        }
-
-        let mut result = Ok(());
-        for w in workers {
-            match w.await {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => result = Err(e),
-                Err(join) => result = Err(Error::other(format!("task panicked: {join}"))),
+                Ok(refused) => {
+                    if !refused.is_empty() {
+                        pool = pool.saturating_sub(refused.len() as u32).max(1);
+                        tracing::info!(target: "mid_core::download", connections = pool, "fetching what is left with fewer connections");
+                    }
+                }
             }
-        }
+        };
         // Wait for the saver to actually stop: it and the saves below share one temp file.
         saver.abort();
         let _ = saver.await;
@@ -612,6 +608,76 @@ impl Downloader {
         // dies meanwhile, this is what lets the next start skip straight to delivery.
         let _ = DownloadState::new(info, size, snapshot).save(state_path);
         Ok(())
+    }
+
+    /// One round of `pool` workers over `registry`. Returns a hard error, or else the transient
+    /// errors that retired workers gave up on (one per retired worker).
+    async fn run_round(
+        &self,
+        info: &ResourceInfo,
+        part: &Path,
+        registry: &Arc<Mutex<Vec<Arc<Slot>>>>,
+        pool: u32,
+        control: &Option<Arc<Control>>,
+    ) -> Result<Vec<Error>> {
+        // No worker is running between rounds: every unfinished slot is up for claiming,
+        // including one whose response ended short without an error.
+        for slot in registry.lock().unwrap().iter() {
+            slot.taken.store(false, Ordering::Relaxed);
+        }
+        let alive = Arc::new(AtomicU32::new(pool));
+        let mut workers = Vec::new();
+        for _ in 0..pool {
+            let client = self.client.clone();
+            let url = info.final_url.clone();
+            let part = part.to_path_buf();
+            let registry = registry.clone();
+            let control = control.clone();
+            let limiter = self.limiter.clone();
+            let alive = alive.clone();
+            workers.push(tokio::spawn(async move {
+                let ended = loop {
+                    if control.as_ref().is_some_and(|c| c.is_cancelled()) {
+                        break Ok(None);
+                    }
+                    let Some(slot) = claim_or_steal(&registry) else {
+                        break Ok(None);
+                    };
+                    let fetched = download_slot(
+                        &client,
+                        &url,
+                        &slot,
+                        &part,
+                        control.as_deref(),
+                        limiter.as_deref(),
+                        &alive,
+                    )
+                    .await;
+                    match fetched {
+                        Ok(()) => {}
+                        Err(e) if is_transient(&e) => {
+                            // Hand the range back for another connection, or the next round.
+                            slot.taken.store(false, Ordering::Relaxed);
+                            tracing::warn!(target: "mid_core::download", segment = slot.index, error = %e, "connection retired; its range goes back to the others");
+                            break Ok(Some(e));
+                        }
+                        Err(e) => break Err(e),
+                    }
+                };
+                alive.fetch_sub(1, Ordering::SeqCst);
+                ended
+            }));
+        }
+        let (mut refused, mut hard) = (Vec::new(), None);
+        for w in workers {
+            match w.await {
+                Ok(Ok(None)) => {}
+                Ok(Ok(Some(e))) => refused.push(e),
+                Ok(Err(e)) => hard = Some(e),
+                Err(join) => hard = Some(Error::other(format!("task panicked: {join}"))),
+            }
+        }
+        hard.map_or(Ok(refused), Err)
     }
 
     async fn download_single(
@@ -809,6 +875,13 @@ fn claim_or_steal(registry: &Mutex<Vec<Arc<Slot>>>) -> Option<Arc<Slot>> {
 /// retried; a 206-capability error, a disk error, or cancellation are not.
 const SEGMENT_RETRIES: u32 = 4;
 
+/// Worth another try: a dropped/stalled connection, or the server asking us to slow down (429)
+/// or stumbling (5xx).
+fn is_transient(e: &Error) -> bool {
+    matches!(e, Error::Http(_) | Error::Status(429 | 500..=599))
+}
+
+/// `alive` counts this round's workers still running.
 async fn download_slot(
     client: &reqwest::Client,
     url: &str,
@@ -816,16 +889,21 @@ async fn download_slot(
     part: &Path,
     control: Option<&Control>,
     limiter: Option<&RateLimiter>,
+    alive: &AtomicU32,
 ) -> Result<()> {
     for attempt in 0..=SEGMENT_RETRIES {
         match stream_slot(client, url, slot, part, control, limiter).await {
             Ok(()) => return Ok(()),
             Err(e) => {
                 let cancelled = control.is_some_and(|c| c.is_cancelled());
-                // Worth another try: a dropped/stalled connection, or the server asking us to
-                // slow down (429) or stumbling (5xx).
-                let transient = matches!(e, Error::Http(_) | Error::Status(429 | 500..=599));
-                if cancelled || !transient || attempt == SEGMENT_RETRIES {
+                // "Too many requests" while other connections are working means this one is
+                // one too many: give up at once and let them take its range.
+                // ponytail: a server slow to free a finished connection can retire a good one
+                // too, so a download may end on fewer connections than allowed; read
+                // `Retry-After` and re-grow the pool if that is ever measured to matter.
+                let one_too_many =
+                    matches!(e, Error::Status(429)) && alive.load(Ordering::SeqCst) > 1;
+                if cancelled || !is_transient(&e) || one_too_many || attempt == SEGMENT_RETRIES {
                     return Err(e);
                 }
                 // Being told to slow down deserves a real pause, not a quick reconnect.

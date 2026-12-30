@@ -3,6 +3,12 @@
 One section per version, newest first, written for the people who use mid. The app shows these
 under *What's new*, and each GitHub release uses its section as its notes.
 
+## 0.1.7
+
+**Fixed**
+- A large download from a server that allows fewer connections than mid opens no longer stops at 99% with "status 429". The connections the server refuses step aside and the others finish the file.
+- A connection that keeps dropping hands its part of the file to the others instead of leaving the download unfinished.
+
 ## 0.1.6
 
 **Cyan is back**
