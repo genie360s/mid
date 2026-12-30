@@ -20,7 +20,7 @@ const event = () => {
  * Load background.js into a fresh context. `host` decides how the native host answers:
  * a reply object, or `{ lastError: "..." }` for a host that could not be reached.
  */
-function loadWorker({ host = { type: "ok", message: "queued #1" }, settings = {}, browserDownloads = [], siteCookies = {}, nav = { userAgent: "TestBrowser/9" } } = {}) {
+function loadWorker({ host = { type: "ok", message: "queued #1" }, settings = {}, syncBroken = false, browserDownloads = [], siteCookies = {}, nav = { userAgent: "TestBrowser/9" } } = {}) {
   const log = { native: [], menus: [], cancelled: [], erased: [], badge: [], title: [], tabBadge: {}, removed: [], context: [] };
   const session = {}; // chrome.storage.session
   const chrome = {
@@ -62,7 +62,8 @@ function loadWorker({ host = { type: "ok", message: "queued #1" }, settings = {}
     },
     storage: {
       // Stored settings override the extension's own defaults, as in the browser.
-      sync: { get: (defaults, done) => done({ ...defaults, ...settings }) },
+      // A broken settings database answers with nothing (Chrome's "IO error … LOCK").
+      sync: { get: (defaults, done) => done(syncBroken ? undefined : { ...defaults, ...settings }) },
       session: {
         get: async (key) => (key in session ? { [key]: JSON.parse(session[key]) } : {}),
         set: async (entries) => Object.entries(entries).forEach(([k, v]) => (session[k] = JSON.stringify(v))),
@@ -284,6 +285,12 @@ async function offered(settings, item) {
   await start(chrome, { id: 1, url: "https://h.example/f", finalUrl: "https://h.example/f", ...item });
   return log.native.map((n) => n.message);
 }
+
+test("a download is never left held: unreadable settings still let the browser go on", async () => {
+  const { chrome } = loadWorker({ syncBroken: true, host: { type: "error", message: "not wanted" } });
+  const { held, released } = await start(chrome, { id: 1, url: "https://h.example/a.zip", filename: "a.zip", fileSize: 50 * MB });
+  assert.deepEqual([held, released], [true, 1]);
+});
 
 test("every download is offered with what mid needs to judge it; the rules are mid's", async () => {
   // What is wanted is decided in crates/mid-core/src/capture.rs, from the user's settings.

@@ -5,6 +5,38 @@ and what's next. Memory is point-in-time — reconcile against live state at ses
 
 ---
 
+## 2026-12-30 18:00:00 EAT — 0.1.6: speed of probing and video downloads; review of 0.1.3–0.1.5
+
+Owner asked: take in the 0.1.3–0.1.5 work, make it better, and speed up probing and downloading.
+Reviewed 9de1c25..02768c2 (correctness + ponytail) on the Mac; gate green before changing anything.
+
+- **yt-dlp build** (`site.rs` `asset`/`installed_at`): the one-file build unpacks itself on every
+  start and macOS scans it afresh: `--version` 5.7 s wall / 0.5 s CPU; a YouTube `-J` 13 s vs 5 s
+  for the folder build (`yt-dlp_macos.zip`, `yt-dlp_win.zip`), unpacked with the system bsdtar
+  (`/usr/bin/tar`, `%SystemRoot%\System32\tar.exe`; Git's GNU tar cannot read zip) into
+  `bin/yt-dlp.dir/`. Same binary, same 360p video: 20.9 s → 9.8 s. Linux and Windows-on-Arm keep
+  one-file (the Arm zip holds only `yt-dlp_arm64.exe`, checked). Old installs keep the one-file
+  copy until *Update* / `mid video install`, which removes it.
+- **Look-up once**: the Add dialog and the download both ran `yt-dlp -J`; `Tool::probe` keeps the
+  last result 10 min (`RECENT`, keyed by url + quality + the exact `Tool`).
+- **Probe**: drains a ≤1 KiB probe body so the first segment reuses the connection; `resolve()`
+  reads the probe's own 200 answer as the page (unless Content-Encoded) instead of a second GET.
+- **Writes**: segments gather 256 KiB / 200 ms per write+flush (`save`); bytes are counted only
+  after the flush, so resume stays exact. Loopback bench is noisy; 4–8 connections +15–40 %.
+  HTTP/2 is not compiled in (each segment really is its own TCP connection; keep it that way).
+- **Review fixes** (each with a test that fails without it): an on-demand daemon (env
+  `MID_DAEMON_ON_DEMAND`, set by `detach`) that never served leaves instead of standing by forever;
+  the bridge does not relaunch/resend when the host is up but slow (duplicate capture); the
+  extension always calls `suggest()` on failure; app browser registration uses `lasting_exe`.
+- **Not done, on purpose**: `reg.exe` → `registry.rs` in `browser.rs` (no Windows test can cover
+  registration without touching the developer's own keys; `ponytail:` note); update URL from
+  `tag_name` (built locally by design); plans in `docs/superpowers/` (the collaborator's).
+- **Flaky host-lock tests on macOS** (pre-existing since 0.1.5; main 3/25, CI hit it): a child
+  process another thread is starting (`xattr` for the origin mark, the yt-dlp stand-ins) holds a
+  copy of the lock's descriptor until exec, so a just-released `flock` looked taken. Proven by
+  experiment (no child processes: 0/30). `Host::open` now waits up to 1 s; 0/30 after.
+- Open: 0.1.5's tray / notifications / login entry still not watched on a real Mac.
+
 ## 2026-12-22 03:00:00 EAT — 0.1.5: everyday use (branch `everyday-use`)
 
 Owner's list: notifications, the browser competing for downloads, where files go, start with

@@ -47,13 +47,7 @@ const GENERIC_BROWSER: &str = "browser";
 /// The id a ping's (untrusted) browser name is recorded under: one of the browsers mid knows,
 /// or the generic id, so nothing the sender chose is stored verbatim.
 pub fn browser_id(raw: &str) -> &'static str {
-    match raw {
-        "edge" => "edge",
-        "chrome" => "chrome",
-        "brave" => "brave",
-        "chromium" => "chromium",
-        _ => GENERIC_BROWSER,
-    }
+    crate::browser::known_id(raw).unwrap_or(GENERIC_BROWSER)
 }
 
 /// A running host. Shared behind an [`Arc`]; all methods take `&self`.
@@ -130,11 +124,26 @@ fn lock_data(data_dir: &Path) -> Result<std::fs::File> {
     }
 }
 
+/// [`lock_data`], waiting up to a second while the lock is taken. A child process that
+/// another thread is starting holds a copy of every open file until it runs its program, so a
+/// lock released at that moment still looks taken (seen on macOS, where each delivered file
+/// starts `xattr`).
+// ponytail: a fixed wait; a host that is really running costs a second-host start one second.
+fn lock_data_patiently(data_dir: &Path) -> Result<std::fs::File> {
+    for _ in 0..20 {
+        match lock_data(data_dir) {
+            Err(Error::AlreadyRunning) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            other => return other,
+        }
+    }
+    lock_data(data_dir)
+}
+
 impl Host {
     /// Load persisted state from `data_dir` and start managing downloads. Must be called from
     /// within a Tokio runtime (workers and the persistence task are spawned on it).
     pub fn open(data_dir: &Path, fallback_dir: PathBuf, yields: bool) -> Result<Arc<Host>> {
-        let lock = lock_data(data_dir)?;
+        let lock = lock_data_patiently(data_dir)?;
         let path = store_path(data_dir);
         let store = Store::load(&path).unwrap_or_else(|e| {
             // Keep the unreadable file for the user instead of overwriting it on the next save.

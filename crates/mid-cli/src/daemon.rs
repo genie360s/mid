@@ -37,10 +37,9 @@ pub fn detach() -> Result<()> {
     {
         release_inherited_stdio();
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::os::windows::process::CommandExt::creation_flags(
             &mut cmd,
-            CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+            CREATE_NEW_PROCESS_GROUP | mid_core::browser::CREATE_NO_WINDOW,
         );
     }
     let child = cmd.spawn().context("could not start the daemon")?;
@@ -104,6 +103,8 @@ pub async fn run() -> Result<()> {
     let data = crate::data_dir();
     let rendezvous = ipc::ipc_path(&data);
     let downloads = dirs::download_dir().unwrap_or_else(|| ".".into());
+    // Cleared once it serves: from then on it stands by for handovers like any daemon.
+    let mut on_demand = std::env::var_os(mid_core::browser::DAEMON_ON_DEMAND).is_some();
 
     // Watch for termination once, for the whole run: a signal that arrives between two waits
     // (say, during a handover to the desktop app) must still be seen by the next one.
@@ -122,6 +123,9 @@ pub async fn run() -> Result<()> {
     loop {
         // Stand by while another host (the desktop app) is serving.
         if ipc::is_alive(&rendezvous) {
+            if on_demand {
+                break; // started for a download someone else is already taking
+            }
             tracing::info!(target: "mid", "another mid host is serving; standing by");
             while ipc::is_alive(&rendezvous) {
                 tokio::select! {
@@ -135,6 +139,10 @@ pub async fn run() -> Result<()> {
             Ok(host) => host,
             // Another host won a start-up race and is about to serve: stand by again.
             Err(mid_core::Error::AlreadyRunning) => {
+                // Leave only for a host that serves, not one that is still shutting down.
+                if on_demand && ipc::is_alive(&rendezvous) {
+                    break;
+                }
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(2)) => continue,
                     _ = asked_to_stop() => return Ok(()),
@@ -143,6 +151,7 @@ pub async fn run() -> Result<()> {
             Err(e) => return Err(e.into()),
         };
         host.serve_ipc()?;
+        on_demand = false;
         tracing::info!(target: "mid", data = %data.display(), "daemon serving");
         let stop = tokio::select! {
             stop = host.stopped() => stop,
@@ -165,4 +174,9 @@ pub async fn run() -> Result<()> {
             }
         }
     }
+    // Two downloads that arrive while mid is closed start two daemons. The one that lost has
+    // nothing to do, and standing by would make mid unstoppable: it would take over after
+    // every `mid shutdown`.
+    tracing::info!(target: "mid", "another mid host is already serving; leaving");
+    Ok(())
 }

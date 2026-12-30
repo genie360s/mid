@@ -367,27 +367,13 @@ fn copy_to_clipboard(text: &str) {
     let _ = text;
 }
 
-/// Open Explorer with the extension folder selected, ready to drag.
+/// Show the extension folder selected in the file manager, ready to drag.
 #[tauri::command]
 fn show_extension_folder(app: tauri::AppHandle) -> Result<(), String> {
     let dir = extension_dir(&app).ok_or("the extension folder is missing; reinstall mid")?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let dir = dir.display().to_string();
-        let dir = dir.trim_start_matches(r"\\?\");
-        // Explorer wants `/select,"path"` as one raw argument (paths cannot contain quotes).
-        std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{dir}\""))
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = dir;
-        Err("not supported on this system yet".into())
-    }
+    // Explorer does not take the `\\?\` form Tauri's resource folder can come in.
+    let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
+    tauri_plugin_opener::reveal_item_in_dir(dir).map_err(|e| e.to_string())
 }
 
 // ---- tools ----
@@ -442,7 +428,13 @@ fn main() {
             tracing::warn!(target: "mid_app", error = %e, "IPC unavailable");
         }
         // Installing just the app must be enough for the browser extension to work.
-        if let (Ok(exe), Some(config)) = (std::env::current_exe(), dirs::config_dir()) {
+        // Never a temporary path (an AppImage's mount, a translocated Mac app):
+        // the browser would be left pointing at something gone once mid quits.
+        let from_env = |name| std::env::var_os(name).map(PathBuf::from);
+        let exe = std::env::current_exe().ok().and_then(|exe| {
+            mid_core::autostart::lasting_exe(&exe, from_env("APPIMAGE"), from_env("APPDIR"))
+        });
+        if let (Some(exe), Some(config)) = (exe, dirs::config_dir()) {
             match mid_core::browser::register_if_missing(&exe, &config, &data_dir) {
                 Ok(browsers) if !browsers.is_empty() => {
                     tracing::info!(target: "mid_app", ?browsers, "registered as the browsers' native-messaging host")
