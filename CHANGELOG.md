@@ -8,6 +8,9 @@ under *What's new*, and each GitHub release uses its section as its notes.
 **Cyan is back**
 - mid's first colour, Cyan, joins Macheo, Jacaranda and Waridi in *Options → Colour*.
 
+**No icon in the menu bar, if you prefer**
+- *Options → Show mid's icon in the menu bar* (by the clock on Windows and Linux) can be switched off. On macOS mid then keeps running from the Dock when you close its window.
+
 **Faster video downloads**
 - On macOS and Windows, mid now installs the quicker-starting build of the video tool. A 360p YouTube video that took 21 s now takes 10 s. Press *Update* under *Options → Video sites* once to switch.
 - Adding a video in *Add URL* no longer looks it up twice.

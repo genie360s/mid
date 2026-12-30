@@ -163,6 +163,7 @@ mid follows what people expect on each system. Everything here can be changed in
 |---|---|---|---|
 | Starts when you log in | on | off | off |
 | Closing the window keeps mid running | on, icon by the clock | on, icon in the menu bar | off: some desktops show no tray icons |
+| mid's icon by the clock / in the menu bar | on | on; off leaves it in the Dock only | on |
 | Attention when a file is done | taskbar button flashes | Dock icon bounces | taskbar entry flashes, where supported |
 | Notification buttons | *Open file*, *Show in folder* | none | none |
 
