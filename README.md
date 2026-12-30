@@ -13,7 +13,7 @@ Rust engine · desktop app · CLI + background daemon · Chrome & Edge extension
 
 <a href="./docs/reel.mp4"><img src="./docs/reel.gif" alt="mid downloading several files while the whole app changes colour from Macheo orange to Jacaranda violet to Waridi rose, then the notification options, finished files with an Open button, and a disguised executable held in quarantine" width="800"></a>
 
-<sub>Three colours to choose from: Macheo, Jacaranda, Waridi · 31-second reel of the real app (0.1.5) · <a href="./docs/reel.mp4">full-quality MP4 (690 KB)</a></sub>
+<sub>Four colours to choose from: Macheo, Jacaranda, Waridi, Cyan · 31-second reel of the real app (0.1.5) · <a href="./docs/reel.mp4">full-quality MP4 (690 KB)</a></sub>
 
 </div>
 
@@ -83,7 +83,7 @@ Requires Rust (stable) and, for the UI and extension tests, Node 20+.
 - **Says what is new** — mid tells you when a newer version is out and what is in it
   ([CHANGELOG](./CHANGELOG.md)); you decide when to download it.
 - **Background mode** — `mid daemon` serves the browser extension and CLI with no window.
-- **Your colour** — Macheo (sunrise, the default), Jacaranda or Waridi, in *Options → Colour*.
+- **Your colour** — Macheo (sunrise, the default), Jacaranda, Waridi or Cyan, in *Options → Colour*.
 - **No telemetry.** mid talks to the servers you download from and, once a day, asks GitHub for
   the number of the latest version. That request says nothing about you; *Options* switches it off.
 

@@ -32,6 +32,7 @@ const ACCENTS = [
   { key: "macheo", name: "Macheo", note: "sunrise", swatch: "linear-gradient(135deg,#ffb547,#ff7a45)" },
   { key: "jacaranda", name: "Jacaranda", note: "violet bloom", swatch: "linear-gradient(135deg,#c8a8ff,#9d7bff)" },
   { key: "waridi", name: "Waridi", note: "rose", swatch: "linear-gradient(135deg,#ff8fc7,#ff5fa2)" },
+  { key: "cyan", name: "Cyan", note: "mid's first colour", swatch: "linear-gradient(135deg,#5eead4,#2dd4bf)" },
 ];
 function applyAccent(key) {
   const known = ACCENTS.some((a) => a.key === key) ? key : "macheo";

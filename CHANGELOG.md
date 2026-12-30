@@ -5,6 +5,9 @@ under *What's new*, and each GitHub release uses its section as its notes.
 
 ## 0.1.6
 
+**Cyan is back**
+- mid's first colour, Cyan, joins Macheo, Jacaranda and Waridi in *Options → Colour*.
+
 **Faster video downloads**
 - On macOS and Windows, mid now installs the quicker-starting build of the video tool. A 360p YouTube video that took 21 s now takes 10 s. Press *Update* under *Options → Video sites* once to switch.
 - Adding a video in *Add URL* no longer looks it up twice.

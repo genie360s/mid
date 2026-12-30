@@ -22,6 +22,12 @@
   --mid-warn: 251 191 36; /* #fbbf24 */
   --mid-danger: 248 113 113; /* #f87171 */
 }
+:root[data-accent="cyan"] {
+  --mid-accent: 94 234 212; /* #5eead4 */
+  --mid-accent2: 45 212 191; /* #2dd4bf */
+  --mid-warn: 251 191 36; /* #fbbf24 */
+  --mid-danger: 248 113 113; /* #f87171 */
+}
 :root[data-accent="waridi"] {
   --mid-accent: 255 143 199; /* #ff8fc7 */
   --mid-accent2: 255 95 162; /* #ff5fa2 */
