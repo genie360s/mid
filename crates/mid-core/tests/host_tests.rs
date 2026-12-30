@@ -622,6 +622,28 @@ async fn a_second_host_on_the_same_data_is_refused_until_the_first_closes() {
     Host::open(data.path(), out.path().to_path_buf(), false).expect("free once the first closed");
 }
 
+/// A lock let go a moment after mid looks (a child process another thread was starting still
+/// held a copy of it) is waited for, not taken for a running mid.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_held_for_a_moment_is_waited_for() {
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::create_dir_all(data.path().join("mid")).unwrap();
+    let held = std::fs::File::create(data.path().join("mid/host.lock")).unwrap();
+    // SAFETY: a valid descriptor, owned by `held` for the whole call.
+    assert_eq!(unsafe { flock(held.as_raw_fd(), 2 | 4) }, 0); // LOCK_EX | LOCK_NB
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+    let host = Host::open(data.path(), out.path().to_path_buf(), false).expect("waited for it");
+    host.close().await;
+}
+
 /// The extension's popup teaches mid a file type; it joins the user's rules, on disk, where the
 /// browser bridge reads them.
 #[tokio::test(flavor = "multi_thread")]

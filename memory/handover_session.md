@@ -31,6 +31,10 @@ Reviewed 9de1c25..02768c2 (correctness + ponytail) on the Mac; gate green before
 - **Not done, on purpose**: `reg.exe` → `registry.rs` in `browser.rs` (no Windows test can cover
   registration without touching the developer's own keys; `ponytail:` note); update URL from
   `tag_name` (built locally by design); plans in `docs/superpowers/` (the collaborator's).
+- **Flaky host-lock tests on macOS** (pre-existing since 0.1.5; main 3/25, CI hit it): a child
+  process another thread is starting (`xattr` for the origin mark, the yt-dlp stand-ins) holds a
+  copy of the lock's descriptor until exec, so a just-released `flock` looked taken. Proven by
+  experiment (no child processes: 0/30). `Host::open` now waits up to 1 s; 0/30 after.
 - Open: 0.1.5's tray / notifications / login entry still not watched on a real Mac.
 
 ## 2026-12-22 03:00:00 EAT — 0.1.5: everyday use (branch `everyday-use`)

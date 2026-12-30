@@ -19,6 +19,7 @@ under *What's new*, and each GitHub release uses its section as its notes.
 - If the browser could not read the extension's settings, a download could stay stuck in the browser.
 - On Linux (AppImage), the browser connection pointed at a temporary folder that disappears when mid quits.
 - *Show extension folder* now works on macOS and Linux too.
+- On macOS, the background copy of mid could fail to take over from the app now and then.
 
 ## 0.1.5
 
