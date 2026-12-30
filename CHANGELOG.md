@@ -3,6 +3,23 @@
 One section per version, newest first, written for the people who use mid. The app shows these
 under *What's new*, and each GitHub release uses its section as its notes.
 
+## 0.1.6
+
+**Faster video downloads**
+- On macOS and Windows, mid now installs the quicker-starting build of the video tool. A 360p YouTube video that took 21 s now takes 10 s. Press *Update* under *Options → Video sites* once to switch.
+- Adding a video in *Add URL* no longer looks it up twice.
+
+**Faster everywhere**
+- A download page is read once, not twice, and the first connection of a download reuses the one that checked the address.
+- Files are written in larger pieces, which costs less of your computer's time.
+
+**Fixed**
+- Two downloads arriving while mid was closed could leave a second background copy of mid running, which made `mid shutdown` seem not to work.
+- A download that mid was slow to accept could be added twice.
+- If the browser could not read the extension's settings, a download could stay stuck in the browser.
+- On Linux (AppImage), the browser connection pointed at a temporary folder that disappears when mid quits.
+- *Show extension folder* now works on macOS and Linux too.
+
 ## 0.1.5
 
 **Finished downloads get your attention**

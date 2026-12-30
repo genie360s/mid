@@ -312,6 +312,25 @@ fn daemon_honours_sigterm_during_a_handover() {
     );
 }
 
+/// Two downloads arriving while mid is closed start two daemons. The second must leave, or it
+/// stands by forever and takes over after every `mid shutdown`.
+#[test]
+fn a_second_daemon_started_for_a_download_leaves() {
+    let (data, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = start_daemon(data.path(), out.path());
+    let mut second = mid(data.path())
+        .arg("daemon")
+        .env(mid_core::browser::DAEMON_ON_DEMAND, "1") // as the browser bridge starts it
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the second daemon to leave", || {
+        second.try_wait().unwrap().is_some()
+    });
+    assert!(second.wait().unwrap().success());
+    drop(first);
+}
+
 /// `mid get` never resumes into, or deletes, a `.part` folder that is not its own attempt.
 #[cfg(unix)]
 #[test]

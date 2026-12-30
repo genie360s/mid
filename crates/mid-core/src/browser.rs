@@ -100,6 +100,15 @@ fn manifest_paths(config_dir: &Path) -> Vec<(&'static str, PathBuf)> {
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Set on a daemon started for one download. It leaves if another host is already serving;
+/// a daemon started at login or by a service manager stands by for later handovers instead.
+pub const DAEMON_ON_DEMAND: &str = "MID_DAEMON_ON_DEMAND";
+
+/// The id of a browser mid knows, if `raw` names one.
+pub fn known_id(raw: &str) -> Option<&'static str> {
+    BROWSERS.iter().find(|b| b.id == raw).map(|b| b.id)
+}
+
 #[cfg(windows)]
 fn reg_command(args: &[&str]) -> std::io::Result<std::process::Output> {
     use std::os::windows::process::CommandExt;
@@ -109,6 +118,9 @@ fn reg_command(args: &[&str]) -> std::io::Result<std::process::Output> {
         .output()
 }
 
+// ponytail: a second way to write the registry next to `registry.rs` (writing through reg.exe
+// is exact; reading its output is what garbles). Move to `registry::write`/`delete_tree` when a
+// Windows test can cover registration without touching the developer's own browser keys.
 #[cfg(windows)]
 fn reg(args: &[&str]) -> Result<()> {
     let out = reg_command(args)?;
@@ -490,12 +502,6 @@ pub fn launch_plan(exe: &Path) -> Launch {
     }
 }
 
-/// Whether `msg` is real work worth starting mid for. A ping is not: the extension pings at
-/// every browser start, and that must not open the mid window.
-fn needs_host(msg: &HostMessage) -> bool {
-    matches!(msg, HostMessage::Capture(_))
-}
-
 /// The reply to one browser message: forwarded to the running host, or (for real work, when
 /// nothing answers) to one `start` brings up. Only what a browser legitimately needs crosses.
 fn reply_via(
@@ -509,10 +515,25 @@ fn reply_via(
     ) {
         return HostReply::error("not available to browser extensions");
     }
-    if let Some(reply) = info.and_then(|i| ipc::send(&i, &msg).ok()) {
-        return reply;
+    if let Some(info) = info {
+        match ipc::send(&info, &msg) {
+            Ok(reply) => return reply,
+            // mid is there but did not answer in time: it may have taken the download
+            // already, and starting and asking again could add it twice.
+            Err(_)
+                if matches!(
+                    ipc::send(&info, &HostMessage::Ping { browser: None }),
+                    Ok(HostReply::Pong)
+                ) =>
+            {
+                return HostReply::error("mid did not answer in time");
+            }
+            Err(_) => {}
+        }
     }
-    if !needs_host(&msg) {
+    // Only real work starts mid. Not a ping: the extension pings at every browser start, and
+    // that must not open the mid window.
+    if !matches!(msg, HostMessage::Capture(_)) {
         return HostReply::error("mid is not running");
     }
     start()
@@ -529,7 +550,7 @@ fn start_host(data_dir: &Path) -> Option<ipc::IpcInfo> {
             Launch::App(app) => Command::new(app),
             Launch::Daemon(cli) => {
                 let mut cmd = Command::new(cli);
-                cmd.args(["daemon", "--detach"]);
+                cmd.args(["daemon", "--detach"]).env(DAEMON_ON_DEMAND, "1");
                 cmd
             }
         };
@@ -856,6 +877,29 @@ mod tests {
         };
         let reply = reply_via(None, ping, || panic!("a ping must not start mid"));
         assert_eq!(reply, HostReply::error("mid is not running"));
+    }
+
+    /// A host that is up but slow may already have taken the download: no second start.
+    #[test]
+    fn a_slow_host_is_not_started_again() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let info = ipc::IpcInfo {
+            port: listener.local_addr().unwrap().port(),
+            token: "t".into(),
+        };
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let req: Option<ipc::IpcRequest> = crate::nmh::read_message(&mut stream).unwrap();
+                if matches!(req.map(|r| r.msg), Some(HostMessage::Ping { .. })) {
+                    crate::nmh::write_message(&mut stream, &HostReply::Pong).unwrap();
+                } // a capture: taken, but no reply in time
+            }
+        });
+        let reply = reply_via(Some(info), capture_msg(), || {
+            panic!("mid is already running")
+        });
+        assert_eq!(reply, HostReply::error("mid did not answer in time"));
     }
 
     #[test]

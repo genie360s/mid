@@ -254,13 +254,21 @@ async fn a_download_page_resolves_to_the_file_it_offers() {
         etag: None,
         ..route(html.as_bytes().to_vec(), None)
     };
+    let page_asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asks = page_asks.clone();
     let server = start(move |path| match path {
         "/files/pack.zip" | "/files/other.7z" => Some(route(served.clone(), None)),
         // Like a "thank you for downloading" page: site furniture plus one real file.
-        "/download/thank-you" => Some(page(
+        "/download/thank-you" => Some(page({
+            asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             r#"<html><link href="/style.css"><img src="/logo.png"><a href="/about">About</a>
-               <a href="/files/pack.zip">download now</a></html>"#,
-        )),
+               <a href="/files/pack.zip">download now</a></html>"#
+        })),
+        // A static page whose server honours the probe's byte range.
+        "/download/static" => Some(Route {
+            supports_range: true,
+            ..page(r#"<a href="/files/other.7z">get it</a>"#)
+        }),
         "/download/redirecting" => Some(page(
             r#"<html><meta http-equiv="refresh" content="2; url=/files/pack.zip"><a href="/files/other.7z">x</a></html>"#,
         )),
@@ -277,11 +285,17 @@ async fn a_download_page_resolves_to_the_file_it_offers() {
     for (path, name) in [
         ("/download/thank-you", "pack.zip"),
         ("/download/redirecting", "pack (1).zip"),
+        ("/download/static", "other.7z"),
     ] {
         let done = wait_for(&mgr, add(path), DownloadStatus::Completed).await;
         assert_eq!(done.filename, name, "{path}");
         assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), file);
     }
+    let asked = page_asks.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        asked, 1,
+        "the probe's answer is the page; it is not fetched again"
+    );
     // Ambiguous or empty pages fail with a message that says what was found — never by
     // saving the HTML as if it were the download.
     for (path, why) in [

@@ -24,7 +24,7 @@ use futures_util::StreamExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 /// Default and maximum number of concurrent connections per download.
@@ -182,16 +182,28 @@ impl Downloader {
     /// resolves to a file when it redirects to one (`<meta http-equiv="refresh">`) or links to
     /// exactly one downloadable file; otherwise this is an error that says what was found.
     pub async fn resolve(&self, url: &str) -> Result<ResourceInfo> {
-        let info = self.probe(url).await?;
+        if crate::ftp::is_ftp(url) {
+            return crate::ftp::probe(url).await;
+        }
+        let (info, probed) = detect::probe_keep(&self.client, url).await?;
         if info.kind != detect::ResourceKind::Webpage {
+            detect::finish(probed).await;
             return Ok(info);
         }
-        let resp = self
-            .client
-            .get(&info.final_url)
-            .send()
-            .await?
-            .error_for_status()?;
+        // Most pages ignore the probe's byte range and send themselves whole: read that answer
+        // instead of asking again. A page that honoured it sent one byte, so ask for the rest.
+        let plain = !probed
+            .headers()
+            .contains_key(reqwest::header::CONTENT_ENCODING);
+        let resp = if probed.status() == reqwest::StatusCode::OK && plain {
+            probed
+        } else {
+            self.client
+                .get(&info.final_url)
+                .send()
+                .await?
+                .error_for_status()?
+        };
         let html = crate::media::text_capped(resp, MAX_PAGE_BYTES).await?;
         let candidates = crate::spider::download_targets(&html, &info.final_url);
         match candidates.as_slice() {
@@ -609,7 +621,8 @@ impl Downloader {
         progress: Option<ProgressCallback>,
         control: Option<Arc<Control>>,
     ) -> Result<()> {
-        let mut file = tokio::fs::File::create(part).await?;
+        let file = tokio::fs::File::create(part).await?;
+        let mut file = tokio::io::BufWriter::with_capacity(WRITE_BATCH, file);
         let resp = self
             .client
             .get(&info.final_url)
@@ -883,30 +896,68 @@ async fn stream_slot(
     }
 
     let mut written = slot.done();
+    // Network chunks are small (often 16 KiB); each write is a trip to tokio's blocking pool,
+    // so they are gathered and written together.
+    let mut pending: Vec<u8> = Vec::with_capacity(WRITE_BATCH);
+    let mut saved_at = Instant::now();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = next_chunk(&mut stream, control).await {
-        let chunk = chunk?;
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                save(&mut file, &mut pending, &mut written, slot).await?; // keep what arrived
+                return Err(e.into());
+            }
+        };
         let cap = slot.len(); // re-read: end may have shrunk (tail stolen)
-        if written >= cap {
+        let have = written + pending.len() as u64;
+        if have >= cap {
             break;
         }
-        let take = (chunk.len() as u64).min(cap - written) as usize;
+        let take = (chunk.len() as u64).min(cap - have) as usize;
         if let Some(l) = limiter {
             l.acquire(take as u64).await;
         }
-        file.write_all(&chunk[..take]).await?;
-        // tokio's `write_all` only queues the write; `flush` is what reports a failed one
-        // (disk full). Count the bytes only once they are known to be written, or a later
-        // resume would skip a hole.
-        file.flush().await?;
-        written += take as u64;
-        slot.downloaded.store(written, Ordering::Relaxed);
-        if written >= cap {
+        pending.extend_from_slice(&chunk[..take]);
+        let full = have + take as u64 >= cap;
+        // Often enough that progress moves smoothly on a slow connection too.
+        if full || pending.len() >= WRITE_BATCH || saved_at.elapsed() >= SAVE_EVERY {
+            save(&mut file, &mut pending, &mut written, slot).await?;
+            saved_at = Instant::now();
+        }
+        if full {
             break;
         }
     }
-    file.flush().await?;
+    save(&mut file, &mut pending, &mut written, slot).await?;
     tracing::debug!(target: "mid_core::download", segment = slot.index, bytes = written, "segment done");
+    Ok(())
+}
+
+/// How much a segment gathers before writing, and how long at most.
+const WRITE_BATCH: usize = 256 * 1024;
+const SAVE_EVERY: Duration = Duration::from_millis(200);
+
+/// Write `pending` at the file's position and count it in the slot.
+async fn save(
+    file: &mut tokio::fs::File,
+    pending: &mut Vec<u8>,
+    written: &mut u64,
+    slot: &Slot,
+) -> Result<()> {
+    // Part of the range may have been handed to another connection meanwhile.
+    pending.truncate(slot.len().saturating_sub(*written) as usize);
+    if pending.is_empty() {
+        return Ok(());
+    }
+    file.write_all(pending).await?;
+    // tokio's `write_all` only queues the write; `flush` is what reports a failed one (disk
+    // full). Count the bytes only once they are known to be written, or a later resume would
+    // skip a hole.
+    file.flush().await?;
+    *written += pending.len() as u64;
+    slot.downloaded.store(*written, Ordering::Relaxed);
+    pending.clear();
     Ok(())
 }
 

@@ -204,6 +204,25 @@ pub fn classify(
 /// Probe a URL with a 1-byte ranged GET (the robust probe: it follows redirects, reveals
 /// range support via a `206` response, and works where `HEAD` is unsupported).
 pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ResourceInfo> {
+    let (info, resp) = probe_keep(client, url).await?;
+    finish(resp).await;
+    Ok(info)
+}
+
+/// Read a probe's one byte, so the connection goes back to the pool and the download's first
+/// request reuses it instead of opening another (a TCP and a TLS handshake saved). A server
+/// that ignored the range sends the whole file, and a stalled one sends nothing: both are let go.
+pub(crate) async fn finish(resp: reqwest::Response) {
+    if resp.content_length().is_some_and(|n| n <= 1024) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), resp.bytes()).await;
+    }
+}
+
+/// [`probe`], also returning the response, whose body is unread.
+pub(crate) async fn probe_keep(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<(ResourceInfo, reqwest::Response)> {
     let resp = client
         .get(url)
         .header(reqwest::header::RANGE, "bytes=0-0")
@@ -268,7 +287,7 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ResourceInfo> 
         content_type.as_deref(),
     );
 
-    Ok(ResourceInfo {
+    let info = ResourceInfo {
         final_url,
         filename,
         content_type,
@@ -276,7 +295,8 @@ pub async fn probe(client: &reqwest::Client, url: &str) -> Result<ResourceInfo> 
         resumable,
         kind,
         validator,
-    })
+    };
+    Ok((info, resp))
 }
 
 /// Parse the total size out of a `Content-Range: bytes 0-0/12345` header.

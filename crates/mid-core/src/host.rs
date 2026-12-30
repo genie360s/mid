@@ -47,13 +47,7 @@ const GENERIC_BROWSER: &str = "browser";
 /// The id a ping's (untrusted) browser name is recorded under: one of the browsers mid knows,
 /// or the generic id, so nothing the sender chose is stored verbatim.
 pub fn browser_id(raw: &str) -> &'static str {
-    match raw {
-        "edge" => "edge",
-        "chrome" => "chrome",
-        "brave" => "brave",
-        "chromium" => "chromium",
-        _ => GENERIC_BROWSER,
-    }
+    crate::browser::known_id(raw).unwrap_or(GENERIC_BROWSER)
 }
 
 /// A running host. Shared behind an [`Arc`]; all methods take `&self`.

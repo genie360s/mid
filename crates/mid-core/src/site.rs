@@ -140,7 +140,7 @@ pub const NOT_INSTALLED: &str =
     "this site needs video support: turn it on in mid's Options, or run `mid video install`";
 
 /// yt-dlp and the helpers it can use, as found on this machine.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tool {
     ytdlp: PathBuf,
     ffmpeg: Option<PathBuf>,
@@ -149,6 +149,13 @@ pub struct Tool {
     /// The proxy every other download uses; video must not go around it.
     proxy: Option<String>,
 }
+
+/// The last look-up: the app's Add dialog looks a video up to show its name and size, and the
+/// download asks the same a moment later. Each look-up takes seconds (YouTube: about 5).
+// ponytail: one entry for the whole process; key it by page if several look-ups ever overlap.
+static RECENT: std::sync::Mutex<Option<(std::time::Instant, Video)>> = std::sync::Mutex::new(None);
+/// Well inside the hours YouTube's signed addresses last; a refused one is asked again anyway.
+const RECENT_FOR: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// What a page offers, ready to be fetched.
 #[derive(Debug, Clone)]
@@ -166,12 +173,50 @@ pub struct Video {
     info: serde_json::Value,
 }
 
-/// `<data>/mid/bin/yt-dlp`, where [`install`] puts it.
-fn managed_path(data_dir: &Path) -> PathBuf {
-    data_dir
-        .join("mid")
-        .join("bin")
-        .join(format!("yt-dlp{}", std::env::consts::EXE_SUFFIX))
+/// The official yt-dlp build for this machine: the release file, and for a folder build (a
+/// zip) the program inside it. macOS and Windows get the folder build: the one-file build
+/// unpacks itself into a new temporary folder on every start, which the system's malware scan
+/// then reads afresh, so each run started seconds late (macOS, measured: a YouTube look-up
+/// took 13 s with the one-file build, 5 s with the folder build).
+// ponytail: Linux and Windows on Arm keep the one-file build: Linux has no zip reader that is
+// sure to be installed, and the Arm zip holds only the one-file program.
+fn asset() -> Option<(&'static str, Option<&'static str>)> {
+    Some(match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", _) => ("yt-dlp_macos.zip", Some("yt-dlp_macos")),
+        ("windows", "aarch64") => ("yt-dlp_arm64.exe", None),
+        ("windows", _) => ("yt-dlp_win.zip", Some("yt-dlp.exe")),
+        ("linux", "x86_64") => ("yt-dlp_linux", None),
+        ("linux", "aarch64") => ("yt-dlp_linux_aarch64", None),
+        _ => return None,
+    })
+}
+
+/// Where [`install`] puts the program: `<data>/mid/bin/yt-dlp.dir/<program>` for a folder
+/// build, else `<data>/mid/bin/yt-dlp`.
+fn installed_at(data_dir: &Path, program: Option<&str>) -> PathBuf {
+    match program {
+        Some(program) => folder_build(data_dir).join(program),
+        None => bin(data_dir).join(format!("yt-dlp{}", std::env::consts::EXE_SUFFIX)),
+    }
+}
+
+fn bin(data_dir: &Path) -> PathBuf {
+    data_dir.join("mid").join("bin")
+}
+
+fn folder_build(data_dir: &Path) -> PathBuf {
+    bin(data_dir).join("yt-dlp.dir")
+}
+
+/// The copy [`install`] put in place, preferring this machine's build over a one-file copy
+/// an older mid installed.
+fn managed_path(data_dir: &Path) -> Option<PathBuf> {
+    [
+        installed_at(data_dir, asset().and_then(|(_, p)| p)),
+        installed_at(data_dir, None),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
 }
 
 /// Find `name` on the `PATH`, or in the usual places a desktop app's `PATH` leaves out.
@@ -191,9 +236,8 @@ fn which(name: &str) -> Option<PathBuf> {
 impl Tool {
     /// The copy mid installed, else one the user installed.
     pub fn find(data_dir: &Path, proxy: Option<&str>) -> Option<Tool> {
-        let managed = Some(managed_path(data_dir)).filter(|p| p.is_file());
         Some(Tool {
-            ytdlp: managed.or_else(|| which("yt-dlp"))?,
+            ytdlp: managed_path(data_dir).or_else(|| which("yt-dlp"))?,
             ffmpeg: which("ffmpeg"),
             runtimes: [("deno", "deno"), ("node", "node")]
                 .iter()
@@ -233,6 +277,9 @@ impl Tool {
                 "saving audio needs ffmpeg, which is not installed",
             ));
         }
+        if let Some(video) = self.recent(url, quality) {
+            return Ok(video);
+        }
         let mut args = quality.args(self.ffmpeg.is_some());
         // `--` ends the options, so an address can never be read as one. Two entries are
         // enough to tell a single video from a list without walking a whole channel.
@@ -253,7 +300,21 @@ impl Tool {
                 }
             }
         }
-        self.describe(url, &json, quality)
+        let video = self.describe(url, &json, quality)?;
+        *RECENT.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((std::time::Instant::now(), video.clone()));
+        Ok(video)
+    }
+
+    /// The last look-up, if it was this page in this format by this same tool, not long ago.
+    fn recent(&self, url: &str, quality: Quality) -> Option<Video> {
+        let recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, video) = recent.as_ref()?;
+        (at.elapsed() < RECENT_FOR
+            && video.url == url
+            && video.quality == quality
+            && video.tool == *self)
+            .then(|| video.clone())
     }
 
     /// Turn yt-dlp's description of `url` into a [`Video`].
@@ -340,7 +401,7 @@ impl Tool {
         #[cfg(unix)]
         cmd.process_group(0);
         #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(crate::browser::CREATE_NO_WINDOW);
         let mut running = Running(Some(cmd.spawn()?));
         let child = running.0.as_mut().expect("just started");
         let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
@@ -574,28 +635,30 @@ impl Video {
 /// put it in mid's data directory. Returns its version. Sites change often, so this is also
 /// the fix when downloads from one stop working.
 pub async fn install(downloader: &Downloader, data_dir: &Path) -> Result<String> {
-    let asset = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", _) => "yt-dlp_macos",
-        ("windows", "aarch64") => "yt-dlp_arm64.exe",
-        ("windows", _) => "yt-dlp.exe",
-        ("linux", "x86_64") => "yt-dlp_linux",
-        ("linux", "aarch64") => "yt-dlp_linux_aarch64",
-        (os, arch) => {
-            return Err(Error::other(format!(
-                "there is no ready-made yt-dlp for {os}/{arch}; install it yourself and mid will find it"
-            )))
-        }
+    let Some((asset, program)) = asset() else {
+        return Err(Error::other(format!(
+            "there is no ready-made yt-dlp for {}/{}; install it yourself and mid will find it",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )));
     };
     install_from(
         downloader,
         data_dir,
         "https://github.com/yt-dlp/yt-dlp/releases/latest/download",
         asset,
+        program,
     )
     .await
 }
 
-async fn install_from(dl: &Downloader, data_dir: &Path, base: &str, asset: &str) -> Result<String> {
+async fn install_from(
+    dl: &Downloader,
+    data_dir: &Path,
+    base: &str,
+    asset: &str,
+    program: Option<&str>,
+) -> Result<String> {
     let sums =
         crate::media::text_capped(dl.fetch(&format!("{base}/SHA2-256SUMS")).await?, 64 * 1024)
             .await?;
@@ -606,33 +669,64 @@ async fn install_from(dl: &Downloader, data_dir: &Path, base: &str, asset: &str)
         .map(|(sum, _)| sum.to_ascii_lowercase())
         .ok_or_else(|| Error::other(format!("no published checksum for {asset}")))?;
     // Checked in memory, before anything is written: an unverified program never touches disk.
-    let program = dl.fetch(&format!("{base}/{asset}")).await?.bytes().await?;
-    if crate::checksum::sha256_hex(&program) != expected {
+    let bytes = dl.fetch(&format!("{base}/{asset}")).await?.bytes().await?;
+    if crate::checksum::sha256_hex(&bytes) != expected {
         return Err(Error::other(
             "the downloaded yt-dlp does not match its published checksum",
         ));
     }
-    let path = managed_path(data_dir);
-    if let Some(dir) = path.parent() {
-        tokio::fs::create_dir_all(dir).await?;
-    }
-    // A name of its own, so two installs at once cannot interleave.
+    // The folder for a folder build, the program itself otherwise.
+    let target = match program {
+        Some(_) => folder_build(data_dir),
+        None => installed_at(data_dir, None),
+    };
+    let bin = bin(data_dir);
+    tokio::fs::create_dir_all(&bin).await?;
+    // Names of its own, so two installs at once cannot interleave.
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let new = path.with_extension(format!("{}-{unique}.new", std::process::id()));
+    let new = bin.join(format!("yt-dlp-{}-{unique}.new", std::process::id()));
+    let old = new.with_extension("old");
     let placed = async {
-        tokio::fs::write(&new, &program).await?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).await?;
+        match program {
+            Some(program) => {
+                tokio::fs::create_dir(&new).await?;
+                unzip(&bytes, &new).await?;
+                if !new.join(program).is_file() {
+                    return Err(Error::other(format!("{asset} holds no {program}")));
+                }
+                // Swapped whole: the program and its libraries must come from one release.
+                // ponytail: a video download running during an update may load a late library
+                // from the new release; refuse to update while one runs if that ever bites.
+                if target.exists() {
+                    rename_patiently(&target, &old).await?;
+                }
+                rename_patiently(&new, &target).await?;
+                let _ = tokio::fs::remove_dir_all(&old).await;
+                // A one-file copy an older mid installed is not needed any more.
+                let _ = tokio::fs::remove_file(installed_at(data_dir, None)).await;
+            }
+            None => {
+                tokio::fs::write(&new, &bytes).await?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    tokio::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))
+                        .await?;
+                }
+                tokio::fs::rename(&new, &target).await?;
+            }
         }
-        tokio::fs::rename(&new, &path).await
+        Ok(())
     }
     .await;
     if let Err(e) = placed {
+        let _ = tokio::fs::remove_dir_all(&new).await;
         let _ = tokio::fs::remove_file(&new).await;
+        if old.exists() && !target.exists() {
+            let _ = tokio::fs::rename(&old, &target).await; // put the working copy back
+        }
         return Err(Error::other(format!(
             "could not put yt-dlp in place ({e}); is a video download running?"
         )));
@@ -643,9 +737,55 @@ async fn install_from(dl: &Downloader, data_dir: &Path, base: &str, asset: &str)
         .await
 }
 
+/// Windows refuses to rename a folder while anything has a file in it open, and its malware
+/// scan opens freshly unpacked files for a moment.
+async fn rename_patiently(from: &Path, to: &Path) -> std::io::Result<()> {
+    for _ in 0..4 {
+        if tokio::fs::rename(from, to).await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    tokio::fs::rename(from, to).await
+}
+
+/// Unpack the zip `bytes` into the empty directory `dir` with the system's own `tar`
+/// (bsdtar, on macOS and on Windows 10 and later), which refuses entries that would land
+/// outside `dir`.
+async fn unzip(bytes: &[u8], dir: &Path) -> Result<()> {
+    let zip = dir.join("asset.zip");
+    tokio::fs::write(&zip, bytes).await?;
+    // The system's copy by its full path: another `tar` on the PATH (Git's) cannot read zip.
+    let tar = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+            .join("System32")
+            .join("tar.exe")
+    } else {
+        PathBuf::from("/usr/bin/tar")
+    };
+    let mut cmd = tokio::process::Command::new(tar);
+    cmd.args(["-xf", "asset.zip"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(crate::browser::CREATE_NO_WINDOW);
+    let out = cmd.output().await?;
+    let _ = tokio::fs::remove_file(&zip).await;
+    if !out.status.success() {
+        return Err(Error::other(format!(
+            "could not unpack yt-dlp: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
 /// Remove the copy [`install`] put in place. Returns whether there was one.
 pub fn uninstall(data_dir: &Path) -> bool {
-    std::fs::remove_file(managed_path(data_dir)).is_ok()
+    let folder = std::fs::remove_dir_all(folder_build(data_dir)).is_ok();
+    std::fs::remove_file(installed_at(data_dir, None)).is_ok() || folder
 }
 
 #[cfg(test)]
@@ -766,56 +906,140 @@ mod tests {
         }
     }
 
+    /// A stand-in release: serves `asset` and the checksum list `sums`.
+    fn serve(sums: String, asset: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut req = [0u8; 2048];
+                let n = stream.read(&mut req).unwrap_or(0);
+                let body = if String::from_utf8_lossy(&req[..n]).contains("SUMS") {
+                    sums.as_bytes()
+                } else {
+                    &asset
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+        base
+    }
+
     #[tokio::test]
     async fn install_puts_only_a_verified_program_in_place() {
-        use std::io::{Read, Write};
-        // Serves a "program" and a checksum list that matches it, or one that does not.
         let program = b"#!/bin/sh\necho 2099.01.01\n";
         let good = crate::checksum::sha256_hex(program);
-        let serve = |sums: String| {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            std::thread::spawn(move || {
-                for mut stream in listener.incoming().flatten() {
-                    let mut req = [0u8; 2048];
-                    let n = stream.read(&mut req).unwrap_or(0);
-                    let body: Vec<u8> = if String::from_utf8_lossy(&req[..n]).contains("SUMS") {
-                        sums.clone().into_bytes()
-                    } else {
-                        program.to_vec()
-                    };
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = stream.write_all(&body);
-                }
-            });
-            base
-        };
         let dl = Downloader::new().unwrap();
         let data = tempfile::tempdir().unwrap();
-        let bad = serve(format!("{} prog\n", "0".repeat(64)));
-        let err = install_from(&dl, data.path(), &bad, "prog")
+        let bad = serve(format!("{} prog\n", "0".repeat(64)), program.to_vec());
+        let err = install_from(&dl, data.path(), &bad, "prog", None)
             .await
             .unwrap_err()
             .to_string();
         assert!(err.contains("does not match"), "{err}");
-        assert!(!managed_path(data.path()).exists());
+        assert!(managed_path(data.path()).is_none());
         assert!(
             std::fs::read_dir(data.path()).map_or(true, |mut d| d.next().is_none()),
             "nothing written"
         );
 
-        let ok = serve(format!("{good}  other\n{}  prog\n", good.to_uppercase()));
-        let _ = install_from(&dl, data.path(), &ok, "prog").await; // runs the program on Unix only
-        assert_eq!(std::fs::read(managed_path(data.path())).unwrap(), program);
-        let leftovers: Vec<_> = std::fs::read_dir(managed_path(data.path()).parent().unwrap())
+        let sums = format!("{good}  other\n{}  prog\n", good.to_uppercase());
+        let ok = serve(sums, program.to_vec());
+        let _ = install_from(&dl, data.path(), &ok, "prog", None).await; // runs it on Unix only
+        let placed = installed_at(data.path(), None);
+        assert_eq!(std::fs::read(&placed).unwrap(), program);
+        let leftovers: Vec<_> = std::fs::read_dir(placed.parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    }
+
+    /// The folder build: unpacked whole, swapped in for an earlier one, and preferred over a
+    /// one-file copy from an older mid, which goes.
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn install_unpacks_a_folder_build_in_place_of_the_old_copy() {
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("prog"), "#!/bin/sh\necho 2099.01.01\n").unwrap();
+        std::fs::create_dir(src.path().join("_internal")).unwrap();
+        std::fs::write(src.path().join("_internal").join("lib"), "new").unwrap();
+        let made = std::process::Command::new("tar")
+            .args(["-a", "-cf", "asset.zip", "prog", "_internal"])
+            .current_dir(src.path())
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let zip = std::fs::read(src.path().join("asset.zip")).unwrap();
+        let base = serve(
+            format!("{}  asset.zip\n", crate::checksum::sha256_hex(&zip)),
+            zip,
+        );
+
+        let data = tempfile::tempdir().unwrap();
+        let folder = installed_at(data.path(), Some("prog"));
+        let folder = folder.parent().unwrap();
+        std::fs::create_dir_all(folder.join("_internal")).unwrap();
+        std::fs::write(folder.join("_internal").join("stale"), "old").unwrap();
+        std::fs::write(installed_at(data.path(), None), "one-file").unwrap();
+
+        let dl = Downloader::new().unwrap();
+        let _ = install_from(&dl, data.path(), &base, "asset.zip", Some("prog")).await;
+        assert!(folder.join("prog").is_file());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("_internal").join("lib")).unwrap(),
+            "new"
+        );
+        assert!(
+            !folder.join("_internal").join("stale").exists(),
+            "swapped whole"
+        );
+        assert!(
+            !installed_at(data.path(), None).exists(),
+            "old one-file copy removed"
+        );
+        let bin: Vec<_> = std::fs::read_dir(folder.parent().unwrap())
+            .unwrap()
+            .collect();
+        assert_eq!(bin.len(), 1, "nothing left over");
+        assert!(uninstall(data.path()) && !folder.exists());
+    }
+
+    /// The Add dialog's look-up serves the download that follows; another format asks again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_same_look_up_twice_runs_the_tool_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (count, program) = (dir.path().join("count"), dir.path().join("yt-dlp"));
+        let script = format!(
+            "#!/bin/sh\necho run >> '{}'\necho '{{\"title\":\"clip\",\"ext\":\"mp4\"}}'\n",
+            count.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tool = Tool {
+            ytdlp: program,
+            ffmpeg: None,
+            runtimes: vec![],
+            proxy: None,
+        };
+        let runs = || std::fs::read_to_string(&count).unwrap().lines().count();
+        let url = "https://www.youtube.com/watch?v=look-up-once";
+        assert_eq!(
+            tool.probe(url, Quality::P720).await.unwrap().filename,
+            "clip.mp4"
+        );
+        tool.probe(url, Quality::P720).await.unwrap();
+        assert_eq!(runs(), 1);
+        tool.probe(url, Quality::P360).await.unwrap();
+        assert_eq!(runs(), 2);
     }
 
     #[test]

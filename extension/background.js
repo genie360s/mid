@@ -254,10 +254,17 @@ async function moveToMid(item, offer = false) {
 }
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-  chrome.storage.sync.get(SETTINGS, async (settings) => {
-    const result = settings.smart || settings.intercept ? await moveToMid(item, !settings.intercept) : { ok: false };
-    if (result.ok) flash(result);
-    else suggest(); // no name of our own: the browser proceeds normally
+  chrome.storage.sync.get(SETTINGS, async (stored) => {
+    // Any failure (storage unreadable, mid unreachable) must still release the download, or
+    // the browser holds it with nothing on screen.
+    try {
+      const settings = stored ?? SETTINGS;
+      const result = settings.smart || settings.intercept ? await moveToMid(item, !settings.intercept) : { ok: false };
+      if (result.ok) return flash(result);
+    } catch (e) {
+      console.warn("mid: could not take the download", e);
+    }
+    suggest(); // no name of our own: the browser proceeds normally
   });
   // Hold it until then. A browser that gets no answer stops waiting by itself (about 15 s).
   return true;
