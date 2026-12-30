@@ -48,6 +48,7 @@ colour of expectation, for when something you want is on its way.
 | **Macheo** (sunrise, default) | `#ffb547` → `#ff7a45` | `#fde047` | `#ef4444` |
 | Jacaranda (violet bloom) | `#c8a8ff` → `#9d7bff` | `#fbbf24` | `#f87171` |
 | Waridi (rose) | `#ff8fc7` → `#ff5fa2` | `#fbbf24` | `#ef4444` |
+| Cyan (mid's first colour, the owner's) | `#5eead4` → `#2dd4bf` | `#fbbf24` | `#f87171` |
 
 Each palette moves warn/danger as needed so neither looks like the accent. The extension is
 fixed to Macheo (it cannot see the app's choice).

@@ -32,6 +32,7 @@ const ACCENTS = [
   { key: "macheo", name: "Macheo", note: "sunrise", swatch: "linear-gradient(135deg,#ffb547,#ff7a45)" },
   { key: "jacaranda", name: "Jacaranda", note: "violet bloom", swatch: "linear-gradient(135deg,#c8a8ff,#9d7bff)" },
   { key: "waridi", name: "Waridi", note: "rose", swatch: "linear-gradient(135deg,#ff8fc7,#ff5fa2)" },
+  { key: "cyan", name: "Cyan", note: "mid's first colour", swatch: "linear-gradient(135deg,#5eead4,#2dd4bf)" },
 ];
 function applyAccent(key) {
   const known = ACCENTS.some((a) => a.key === key) ? key : "macheo";
@@ -80,7 +81,7 @@ let settings = {
   safety: { enabled: true, scanner: null },
   capture: { mode: "smart", types: [] },
   notify: { desktop: true, sound: "kalimba", flash: true, progress: true, raise: false, started: true },
-  start_at_login: true, close_to_tray: true, check_updates: true,
+  start_at_login: true, close_to_tray: true, tray_icon: true, check_updates: true,
 };
 let defaultDir = "~/Downloads"; // where downloads go unless one says otherwise
 let view = "all";
@@ -611,6 +612,7 @@ const SWITCHES = [
   ["#o-login", (s) => s.start_at_login, (s, on) => (s.start_at_login = on)],
   ["#o-updates", (s) => s.check_updates, (s, on) => (s.check_updates = on)],
   ["#o-tray", (s) => s.close_to_tray, (s, on) => (s.close_to_tray = on)],
+  ["#o-tray-icon", (s) => s.tray_icon, (s, on) => (s.tray_icon = on)],
   ...["desktop", "flash", "raise", "progress", "started"].map((k) =>
     [`#o-n-${k}`, (s) => s.notify[k], (s, on) => (s.notify[k] = on)]),
 ];
@@ -625,6 +627,7 @@ async function openOptions() {
     if (!navigator.userAgent.includes("Windows")) $$("[data-windows]", root).forEach((el) => el.remove());
     if (navigator.userAgent.includes("Mac")) {
       $("#o-n-flash-text", root).textContent = "Bounce mid in the Dock";
+      $("#o-tray-icon-text", root).textContent = "Show mid's icon in the menu bar";
       $("#o-n-progress-text", root).textContent = "Show progress on mid's Dock icon";
     }
     for (const [box, read] of SWITCHES) $(box, root).checked = read(settings);

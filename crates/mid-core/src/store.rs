@@ -43,6 +43,8 @@ pub struct Settings {
     pub start_at_login: bool,
     /// Closing the window leaves mid running in the tray.
     pub close_to_tray: bool,
+    /// Show mid's icon by the clock (in the menu bar on macOS).
+    pub tray_icon: bool,
     /// The user has been told, once, that closing the window does not quit mid.
     pub tray_explained: bool,
     /// Ask GitHub once a day whether there is a newer mid.
@@ -68,6 +70,7 @@ impl Default for Settings {
             // which would leave a closed mid running out of sight.
             start_at_login: cfg!(windows),
             close_to_tray: cfg!(any(windows, target_os = "macos")),
+            tray_icon: true,
             tray_explained: false,
             check_updates: true,
             update_told: None,
@@ -252,6 +255,7 @@ mod tests {
         assert_eq!(s.start_at_login, cfg!(windows));
         assert_eq!(s.close_to_tray, !cfg!(target_os = "linux"));
         assert!(!s.tray_explained);
+        assert!(s.tray_icon);
         assert!(s.notify.desktop && s.notify.sound == "kalimba");
         assert_eq!(s.capture, Default::default());
     }

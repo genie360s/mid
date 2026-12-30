@@ -209,9 +209,10 @@ fn get_settings(host: App<'_>) -> Settings {
 }
 
 #[tauri::command]
-fn set_settings(host: App<'_>, settings: Settings) {
+fn set_settings(app: tauri::AppHandle, host: App<'_>, settings: Settings) {
     desktop::sync_autostart(&settings);
     host.apply_settings(settings);
+    desktop::sync_tray(&app, &host);
 }
 
 /// The newer version of mid found by the last check, if any.

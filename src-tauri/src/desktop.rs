@@ -21,6 +21,12 @@ const TRAY: &str = "mid";
 /// Whether the tray icon exists. Without one, a hidden window would strand the app.
 static HAS_TRAY: AtomicBool = AtomicBool::new(false);
 
+/// Whether the window can be out of sight while mid runs: something must bring it back, the
+/// tray icon or, on macOS, the Dock icon.
+fn can_hide() -> bool {
+    HAS_TRAY.load(Ordering::SeqCst) || cfg!(target_os = "macos")
+}
+
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("main")
 }
@@ -41,12 +47,24 @@ pub fn set_up(app: &AppHandle, host: &Arc<Host>, hidden: bool) {
     // Otherwise macOS shows mid's notifications under another app's name.
     #[cfg(target_os = "macos")]
     let _ = notify_rust::set_application(&app.config().identifier);
-    match add_tray(app, host.clone()) {
-        Ok(()) => HAS_TRAY.store(true, Ordering::SeqCst),
-        Err(e) => tracing::warn!(target: "mid_app", error = %e, "no tray icon"),
-    }
-    if !hidden || !HAS_TRAY.load(Ordering::SeqCst) {
+    sync_tray(app, host);
+    if !hidden || !can_hide() {
         show(app);
+    }
+}
+
+/// Add or remove the tray icon, as the settings say.
+pub fn sync_tray(app: &AppHandle, host: &Arc<Host>) {
+    let wanted = host.settings.lock().unwrap().tray_icon;
+    let present = app.tray_by_id(TRAY).is_some();
+    if wanted && !present {
+        match add_tray(app, host.clone()) {
+            Ok(()) => HAS_TRAY.store(true, Ordering::SeqCst),
+            Err(e) => tracing::warn!(target: "mid_app", error = %e, "no tray icon"),
+        }
+    } else if !wanted && present {
+        let _ = app.remove_tray_by_id(TRAY);
+        HAS_TRAY.store(false, Ordering::SeqCst);
     }
 }
 
@@ -88,7 +106,7 @@ fn add_tray(app: &AppHandle, host: Arc<Host>) -> tauri::Result<()> {
 pub fn close_to_tray(app: &AppHandle, host: &Host) -> bool {
     let explain = {
         let mut settings = host.settings.lock().unwrap();
-        if !settings.close_to_tray || !HAS_TRAY.load(Ordering::SeqCst) {
+        if !settings.close_to_tray || !can_hide() {
             return false;
         }
         !std::mem::replace(&mut settings.tray_explained, true)
@@ -102,12 +120,16 @@ pub fn close_to_tray(app: &AppHandle, host: &Host) -> bool {
             app,
             Message {
                 title: "mid is still running".into(),
-                lines: match cfg!(target_os = "macos") {
-                    true => [
+                lines: match (cfg!(target_os = "macos"), HAS_TRAY.load(Ordering::SeqCst)) {
+                    (true, true) => [
                         "It watches for downloads from the menu bar.".into(),
                         "To quit, use its icon there or press Cmd+Q.".into(),
                     ],
-                    false => [
+                    (true, false) => [
+                        "It watches for downloads in the background.".into(),
+                        "Click its Dock icon to open it; Cmd+Q quits.".into(),
+                    ],
+                    (false, _) => [
                         "It watches for downloads from the tray, next to the clock.".into(),
                         "To quit, right-click its icon there.".into(),
                     ],
